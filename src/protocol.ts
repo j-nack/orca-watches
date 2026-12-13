@@ -186,11 +186,11 @@ declare module 'orca' {
       output: Outcome & { iconOverrides: Record<string, string> }
     }
     'watches.setupKey': {
-      input: { keyName: string }
+      input: { keyName: string; secret?: string }
       output: Outcome
     }
     'watches.setupCustomKey': {
-      input: { toolName: string; keyName: string }
+      input: { toolName: string; keyName: string; secret?: string }
       output: Outcome
     }
     'watches.setupWithAgent': {

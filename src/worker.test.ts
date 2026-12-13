@@ -5,12 +5,14 @@ import { FIXTURE_ROWS, WORKSPACES } from './fixtures'
 
 function fakeMachine(files: Record<string, string> = {}) {
   const runs: string[][] = []
+  const runInputs: Array<{ argv: string[]; input?: string }> = []
   const written: Record<string, string> = {}
   main.useDeps({
     home: '/home/test',
     tmp: '/tmp/test',
-    run: async argv => {
+    run: async (argv, _timeout, opts) => {
       runs.push(argv)
+      runInputs.push({ argv, input: opts?.input })
       if (argv[1] === 'plugin' && argv[2] === 'list') return { code: 0, stdout: JSON.stringify({ ok: true, result: { plugins: [{ pluginKey: 'other.thing' }, { pluginKey: 'local.watches' }] } }), stderr: '' }
       if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS), stderr: '' }
       if (argv[2] === 'edit-card') return { code: 0, stdout: 'saved\nCARD PROBLEM: the reply has a link\n', stderr: '' }
@@ -24,7 +26,7 @@ function fakeMachine(files: Record<string, string> = {}) {
     listDir: () => [],
     exists: () => false, // no claude on the fake machine: summaries are skipped
   })
-  return { runs, written }
+  return { runs, runInputs, written }
 }
 
 const host = (extra: Record<string, unknown> = {}) =>
@@ -419,6 +421,25 @@ test('settings: tool descriptions, Keychain setupKey allowlist, and guided setup
   const okKey = await w.request('watches.setupKey', { keyName: 'CLICKUP_API_TOKEN' })
   assert.equal(okKey.ok, true)
   assert.ok(m.runs.some(r => r[2] === 'setup' && r[3] === 'ask' && r[4] === 'CLICKUP_API_TOKEN'))
+
+  const inlineEmpty = await w.request('watches.setupKey', { keyName: 'CLICKUP_API_TOKEN', secret: '   ' })
+  assert.equal(inlineEmpty.ok, false)
+
+  const inlineBad = await w.request('watches.setupKey', { keyName: 'CLICKUP_API_TOKEN', secret: 'bad\nkey' })
+  assert.equal(inlineBad.ok, false)
+
+  const inlineOk = await w.request('watches.setupKey', { keyName: 'CLICKUP_API_TOKEN', secret: '  example-value-1  ' })
+  assert.equal(inlineOk.ok, true)
+  const secCall = m.runInputs.find(r => r.argv[0] === '/usr/bin/security' && r.input?.includes('CLICKUP_API_TOKEN'))
+  assert.ok(secCall)
+  assert.equal(secCall!.input, 'add-generic-password -U -s orca-watches -a CLICKUP_API_TOKEN -w "example-value-1"\n')
+
+  const customOk = await w.request('watches.setupCustomKey', { toolName: 'Linear', keyName: 'LINEAR_API_KEY', secret: 'example-value-2' })
+  assert.equal(customOk.ok, true)
+  const customSecCall = m.runInputs.find(r => r.argv[0] === '/usr/bin/security' && r.input?.includes('LINEAR_API_KEY'))
+  assert.ok(customSecCall)
+  assert.equal(customSecCall!.input, 'add-generic-password -U -s orca-watches -a LINEAR_API_KEY -w "example-value-2"\n')
+  assert.ok(!m.runs.some(r => r[0] === '/usr/bin/osascript'))
 
   const guided = await w.request('watches.setupWithAgent', { toolId: 'gmail', toolName: 'Email' })
   assert.equal(guided.ok, true)

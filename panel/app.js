@@ -125,6 +125,10 @@
     customToolName: '',
     customKeyName: '',
     customKeyTouched: false,
+    customKeySecret: '',
+    // Inline API key prompt (replaces bare osascript dialog which cannot accept Cmd+V paste)
+    keyPromptKey: '',
+    keyPromptDraft: '',
     // Abbreviations modal
     abbrModalOpen: false,
     abbrSearch: '',
@@ -656,19 +660,52 @@
     render()
   }
 
-  async function setupToolKey(keyName) {
-    if (!window.orca || !window.orca.plugin || !keyName) return
+  function openKeyPrompt(keyName) {
+    if (!keyName) return
+    if (state.keyPromptKey === keyName) {
+      state.keyPromptKey = ''
+      state.keyPromptDraft = ''
+      render()
+      return
+    }
+    state.keyPromptKey = keyName
+    state.keyPromptDraft = ''
+    render()
+    const input = document.getElementById('inline-key-secret')
+    if (input) input.focus()
+  }
+
+  function cancelInlineKey() {
+    state.keyPromptKey = ''
+    state.keyPromptDraft = ''
+    render()
+  }
+
+  async function submitInlineKey() {
+    if (!window.orca || !window.orca.plugin || !state.keyPromptKey) return
+    const keyName = state.keyPromptKey
+    const el = document.getElementById('inline-key-secret')
+    const secret = String(el ? el.value : state.keyPromptDraft).trim()
+    if (!secret) {
+      state.note = { tone: 'danger', text: 'Paste or type your API key before saving.' }
+      render()
+      const input = document.getElementById('inline-key-secret')
+      if (input) input.focus()
+      return
+    }
     state.busy = `key:${keyName}`
-    state.note = { tone: 'info', text: 'Opening macOS Keychain prompt…' }
+    state.note = { tone: 'info', text: 'Saving API key to macOS Keychain…' }
     render()
     try {
-      const res = await window.orca.plugin.request('watches.setupKey', { keyName })
+      const res = await window.orca.plugin.request('watches.setupKey', { keyName, secret })
       state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
       if (res.ok) {
+        state.keyPromptKey = ''
+        state.keyPromptDraft = ''
         state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
       }
     } catch {
-      state.note = { tone: 'danger', text: 'Could not open Keychain prompt.' }
+      state.note = { tone: 'danger', text: 'Could not save API key to Keychain.' }
     }
     state.busy = ''
     render()
@@ -750,8 +787,32 @@
 
   async function saveAnyApiKey() {
     if (!window.orca || !window.orca.plugin) return
+    const el = document.getElementById('custom-key-secret')
+    const secret = String(el ? el.value : state.customKeySecret).trim()
+    if (!secret) {
+      state.note = { tone: 'danger', text: 'Paste or type your API key before saving.' }
+      render()
+      const input = document.getElementById('custom-key-secret')
+      if (input) input.focus()
+      return
+    }
     if (state.addKeyPreset !== 'custom') {
-      await setupToolKey(state.addKeyPreset)
+      const keyName = state.addKeyPreset
+      state.busy = `key:${keyName}`
+      state.note = { tone: 'info', text: 'Saving API key to macOS Keychain…' }
+      render()
+      try {
+        const res = await window.orca.plugin.request('watches.setupKey', { keyName, secret })
+        state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+        if (res.ok) {
+          state.customKeySecret = ''
+          state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
+        }
+      } catch {
+        state.note = { tone: 'danger', text: 'Could not save API key to Keychain.' }
+      }
+      state.busy = ''
+      render()
       return
     }
     const toolName = state.customToolName.trim()
@@ -762,19 +823,20 @@
       return
     }
     state.busy = 'custom-key'
-    state.note = { tone: 'info', text: 'Opening macOS Keychain prompt…' }
+    state.note = { tone: 'info', text: 'Saving API key to macOS Keychain…' }
     render()
     try {
-      const res = await window.orca.plugin.request('watches.setupCustomKey', { toolName, keyName })
+      const res = await window.orca.plugin.request('watches.setupCustomKey', { toolName, keyName, secret })
       state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
       if (res.ok) {
         state.customToolName = ''
         state.customKeyName = ''
         state.customKeyTouched = false
+        state.customKeySecret = ''
         state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
       }
     } catch {
-      state.note = { tone: 'danger', text: 'Could not open Keychain prompt.' }
+      state.note = { tone: 'danger', text: 'Could not save API key to Keychain.' }
     }
     state.busy = ''
     render()
@@ -1487,6 +1549,7 @@
                 </button>
               ` : ''}
             </div>
+            ${t.keyName && state.keyPromptKey === t.keyName ? renderInlineKeyPrompt(t.keyName) : ''}
           </div>
         ` : ''}
         ${Array.isArray(t.children) && t.children.length ? `
@@ -1501,6 +1564,20 @@
           </div>
         ` : ''}
         ${pickerOpen ? renderIconPicker(t.id, t.name) : ''}
+      </div>
+    `
+  }
+
+  function renderInlineKeyPrompt(keyName) {
+    return `
+      <div class="stack-sm" style="margin-top:8px;">
+        <label class="field-label" for="inline-key-secret">${esc(keyName)}</label>
+        <div class="row" style="gap:6px;">
+          <input class="input mono" type="password" id="inline-key-secret" placeholder="Paste API key (⌘V)…" autocomplete="off" spellcheck="false" value="${esc(state.keyPromptDraft)}" style="flex:1;min-width:0;" />
+          <button type="button" class="btn btn-sm btn-primary" data-action="submit-inline-key" ${state.busy ? 'disabled' : ''}>Save</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="cancel-inline-key" ${state.busy ? 'disabled' : ''}>Cancel</button>
+        </div>
+        <div class="muted text-xs">Saved directly in macOS Keychain on this Mac only; agents never see it.</div>
       </div>
     `
   }
@@ -1645,6 +1722,10 @@
                   </div>
                 </div>
               ` : ''}
+              <div>
+                <label class="field-label" for="custom-key-secret">API key</label>
+                <input class="input mono" type="password" id="custom-key-secret" placeholder="Paste API key (⌘V)…" autocomplete="off" spellcheck="false" value="${esc(state.customKeySecret)}" />
+              </div>
               <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:2px;">
                 <button type="button" class="btn btn-sm btn-primary" data-action="save-any-key" ${state.busy ? 'disabled' : ''}>
                   Save API key in Keychain
@@ -1725,6 +1806,7 @@
                 <button type="button" class="btn btn-sm" data-setup-key="WATCH_SLACK_READ_TOKEN" ${state.busy ? 'disabled' : ''}>${st.engineConfig.slackReadSaved ? 'Update Reader token' : 'Save Reader token'}</button>
                 <button type="button" class="btn btn-sm btn-ghost" data-test-alert="slack" ${state.busy ? 'disabled' : ''}>Test Slack</button>
               </div>
+              ${state.keyPromptKey === 'ALERT_BOT_TOKEN' || state.keyPromptKey === 'WATCH_SLACK_READ_TOKEN' ? renderInlineKeyPrompt(state.keyPromptKey) : ''}
               <div class="key-form-grid">
                 <div>
                   <label class="field-label" for="eng-slack-user">Your Slack User ID</label>
@@ -1961,7 +2043,7 @@
 
     const setupKeyName = target.getAttribute('data-setup-key')
     if (setupKeyName) {
-      void setupToolKey(setupKeyName)
+      openKeyPrompt(setupKeyName)
       return
     }
 
@@ -2031,6 +2113,8 @@
         }
         break
       case 'save-any-key': void saveAnyApiKey(); break
+      case 'submit-inline-key': void submitInlineKey(); break
+      case 'cancel-inline-key': cancelInlineKey(); break
       case 'install-daemon': void runInstallDaemon(); break
       case 'check-sources': void runCheckSources(); break
       case 'save-engine': void saveEngineSettings(); break
@@ -2161,6 +2245,8 @@
       return
     }
     if (el.id === 'custom-key-name') { state.customKeyName = el.value; state.customKeyTouched = true; return }
+    if (el.id === 'custom-key-secret') { state.customKeySecret = el.value; return }
+    if (el.id === 'inline-key-secret') { state.keyPromptDraft = el.value; return }
     if (el.id === 'abbr-search') { state.abbrSearch = el.value; render(); return }
     if (el.id === 'switch-search') { state.switchQuery = el.value; render(); return }
     if (el.id === 'abbr-new-long') { state.abbrNewLong = el.value; return }
@@ -2258,6 +2344,18 @@
       e.preventDefault()
       const btn = root.querySelector('[data-action="add-abbr"]')
       if (btn) btn.click()
+    }
+    if (e.key === 'Enter' && e.target && e.target.id === 'inline-key-secret') {
+      e.preventDefault()
+      void submitInlineKey()
+    }
+    if (e.key === 'Escape' && e.target && e.target.id === 'inline-key-secret') {
+      e.preventDefault()
+      cancelInlineKey()
+    }
+    if (e.key === 'Enter' && e.target && e.target.id === 'custom-key-secret') {
+      e.preventDefault()
+      void saveAnyApiKey()
     }
     if (e.key === 'Escape' && state.abbrModalOpen) {
       state.abbrModalOpen = false

@@ -1117,22 +1117,42 @@ async function setIcon(
   return { ok: true, message: iconId ? 'Icon updated.' : 'Reset to default icon.', iconOverrides: { ...iconOverrides } }
 }
 
-async function setupKey(input: { keyName: string }): Promise<Outcome> {
+async function saveKeyToKeychain(keyName: string, rawSecret: string, label?: string): Promise<Outcome> {
+  const secret = String(rawSecret || '').trim()
+  if (!secret) return { ok: false, message: 'Nothing was pasted.' }
+  if (/[\n\r"]/.test(secret)) return { ok: false, message: 'The pasted key contained a line break or quote.' }
+
+  const secLine = `add-generic-password -U -s orca-watches -a ${keyName} -w "${secret.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
+  const saveRes = await deps.run(['/usr/bin/security', '-i'], 30_000, { input: secLine })
+  if (saveRes.code !== 0) return { ok: false, message: 'macOS Keychain refused to save the key.' }
+  const display = label && label !== keyName ? `${label} (${keyName}, ${secret.length} chars)` : `${keyName} (${secret.length} chars)`
+  return { ok: true, message: `Saved ${display} to Keychain.` }
+}
+
+async function setupKey(input: { keyName: string; secret?: string }): Promise<Outcome> {
   const keyName = String(input.keyName || '').trim()
   if (ALLOWED_SETUP_KEYS.has(keyName)) {
+    if (typeof input.secret === 'string') {
+      return saveKeyToKeychain(keyName, input.secret)
+    }
     const out = await deps.run(['/usr/bin/python3', script(), 'setup', 'ask', keyName], 320_000)
     const msg = firstLine(out.stdout || out.stderr)
     if (out.code !== 0) return { ok: false, message: msg || 'Key was not saved.' }
     return { ok: true, message: msg || `Saved ${keyName} to Keychain.` }
   }
   const existing = customApiTools.find(t => t.keyName === keyName)
-  if (existing) return setupCustomKeyInternal(null, existing.name, existing.keyName)
+  if (existing) return setupCustomKeyInternal(null, existing.name, existing.keyName, input.secret)
   return { ok: false, message: `Unsupported key: ${keyName || '(empty)'}.` }
 }
 
 const CUSTOM_KEY_RE = /^[A-Z][A-Z0-9_]{2,63}$/
 
-async function setupCustomKeyInternal(orca: OrcaWorkerApi | null, rawName: string, rawKey: string): Promise<Outcome> {
+async function setupCustomKeyInternal(
+  orca: OrcaWorkerApi | null,
+  rawName: string,
+  rawKey: string,
+  rawSecret?: string,
+): Promise<Outcome> {
   const toolName = clip(String(rawName || '').trim(), 48)
   const keyName = String(rawKey || '').trim().toUpperCase()
   if (!toolName) return { ok: false, message: 'Enter a tool or service name.' }
@@ -1140,25 +1160,34 @@ async function setupCustomKeyInternal(orca: OrcaWorkerApi | null, rawName: strin
     return { ok: false, message: 'Key name must be uppercase letters, numbers, and underscores (e.g. LINEAR_API_KEY).' }
   }
   if (ALLOWED_SETUP_KEYS.has(keyName)) {
-    return setupKey({ keyName })
+    return setupKey({ keyName, secret: rawSecret })
   }
 
-  const prompt = `Paste your ${toolName} API key (${keyName}). It is saved in macOS Keychain on this Mac only; agents never see it.`
-  const escaped = prompt.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-  const askRes = await deps.run([
-    '/usr/bin/osascript',
-    '-e', `set r to display dialog "${escaped}" default answer "" with hidden answer buttons {"Cancel", "Save"} default button "Save" giving up after 300`,
-    '-e', 'if gave up of r then error number -128',
-    '-e', 'return text returned of r',
-  ], 315_000)
-  if (askRes.code !== 0) return { ok: false, message: 'Key prompt was closed without saving.' }
-  const secret = askRes.stdout.trim()
-  if (!secret) return { ok: false, message: 'Nothing was pasted.' }
-  if (/[\n\r"]/.test(secret)) return { ok: false, message: 'The pasted key contained a line break or quote.' }
+  let secret = ''
+  if (typeof rawSecret === 'string') {
+    secret = rawSecret
+  } else {
+    const prompt = `Copy your ${toolName} API key (${keyName}) to the clipboard and click Use Clipboard, or type it below and click Save. It is saved in macOS Keychain on this Mac only; agents never see it.`
+    const escaped = prompt.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    const askRes = await deps.run([
+      '/usr/bin/osascript',
+      '-e', `set r to display dialog "${escaped}" default answer "" with hidden answer buttons {"Cancel", "Use Clipboard", "Save"} default button "Save" giving up after 300`,
+      '-e', 'if gave up of r then error number -128',
+      '-e', 'if button returned of r is "Use Clipboard" then',
+      '-e', 'try',
+      '-e', 'return (the clipboard as text)',
+      '-e', 'on error',
+      '-e', 'return ""',
+      '-e', 'end try',
+      '-e', 'end if',
+      '-e', 'return text returned of r',
+    ], 315_000)
+    if (askRes.code !== 0) return { ok: false, message: 'Key prompt was closed without saving.' }
+    secret = askRes.stdout
+  }
 
-  const secLine = `add-generic-password -U -s orca-watches -a ${keyName} -w "${secret.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
-  const saveRes = await deps.run(['/usr/bin/security', '-i'], 30_000, { input: secLine })
-  if (saveRes.code !== 0) return { ok: false, message: 'macOS Keychain refused to save the key.' }
+  const saved = await saveKeyToKeychain(keyName, secret, toolName)
+  if (!saved.ok) return saved
 
   if (orca) {
     const slug = toolName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || keyName.toLowerCase()
@@ -1166,7 +1195,7 @@ async function setupCustomKeyInternal(orca: OrcaWorkerApi | null, rawName: strin
     customApiTools = [...customApiTools.filter(x => x.id !== id && x.keyName !== keyName), { id, name: toolName, keyName }]
     await orca.storage.set('customApiTools', customApiTools as never)
   }
-  return { ok: true, message: `Saved ${toolName} (${keyName}, ${secret.length} chars) to Keychain.` }
+  return saved
 }
 
 async function setupWithAgent(
@@ -1508,7 +1537,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.saveTools', async input => saveTools(orca, input))
   orca.panels.handle('watches.setIcon', async input => setIcon(orca, input))
   orca.panels.handle('watches.setupKey', async input => setupKey(input))
-  orca.panels.handle('watches.setupCustomKey', async input => setupCustomKeyInternal(orca, input.toolName, input.keyName))
+  orca.panels.handle('watches.setupCustomKey', async input => setupCustomKeyInternal(orca, input.toolName, input.keyName, input.secret))
   orca.panels.handle('watches.setupWithAgent', async input => setupWithAgent(orca, input))
   orca.panels.handle('watches.installDaemon', async () => installDaemon(orca))
   orca.panels.handle('watches.checkSources', async () => checkSources())

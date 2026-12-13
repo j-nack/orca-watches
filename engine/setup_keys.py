@@ -64,11 +64,20 @@ def plain(name):
 
 
 def ask_hidden(prompt):
-    """Show a box with a hidden answer; the pasted text, or None on cancel or timeout."""
+    """Show a box with a hidden answer; the pasted text, or None on cancel or timeout.
+    Note: bare osascript dialogs have no Edit menu so Cmd+V does not work in their text
+    field; the 'Use Clipboard' button reads the macOS clipboard directly instead."""
     p = prompt.replace("\\", "\\\\").replace('"', '\\"')
     lines = [f'set r to display dialog "{p}" default answer "" with hidden answer '
-             f'buttons {{"Cancel", "Save"}} default button "Save" giving up after {DIALOG_SECONDS}',
+             f'buttons {{"Cancel", "Use Clipboard", "Save"}} default button "Save" giving up after {DIALOG_SECONDS}',
              "if gave up of r then error number -128",
+             'if button returned of r is "Use Clipboard" then',
+             "try",
+             "return (the clipboard as text)",
+             "on error",
+             'return ""',
+             "end try",
+             "end if",
              "return text returned of r"]
     cmd = [os.environ.get("WATCH_OSASCRIPT_BIN") or "/usr/bin/osascript"]
     for ln in lines:
@@ -112,7 +121,8 @@ def cmd_ask(a):
         print("NOT SAVED  unknown key name. Known keys: " + ", ".join(KNOWN_KEYS))
         return 1
     label, where = KNOWN_KEYS[name]
-    value = ask_hidden(f"Paste your {label} here. It is saved on this Mac only; Claude never sees it.\n\n"
+    value = ask_hidden(f"Copy your {label} to the clipboard and click Use Clipboard, or type it below and click Save.\n"
+                       f"It is saved in macOS Keychain on this Mac only; agents never see it.\n\n"
                        f"Where to make it: {where}")
     if value is None:
         print("NOT SAVED  the box was closed without saving")
