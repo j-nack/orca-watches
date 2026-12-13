@@ -1,0 +1,47 @@
+# Watches for Orca
+
+A custom right-sidebar panel and status bar item for [Orca](https://orca.dev) that shows everything your agents are waiting on — powered by a bundled watcher that runs on your Mac.
+
+| Grouped list & linked sessions | Watch detail & formatted card | Settings, tools & models |
+| :---: | :---: | :---: |
+| ![Watches list grouped by repo and linked agent sessions](docs/watches-list.png) | ![Watch detail with guided edit and formatted markdown card](docs/watches-detail.png) | ![Watches settings with connected tools, custom icons, and frontier-first model pickers](docs/watches-settings.png) |
+
+## Get started
+
+Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`. Install **Watches** from Orca’s Community Plugins catalog, review the requested access, then open the panel and choose **Settings → Install & start watcher**. Enable the tools you want to watch.
+
+For direct Google access, Watches uses an existing local Google OAuth credential profile. Composio is another option for Gmail. Testing the Sheets connection uses a spreadsheet from one of your existing Sheets watches. The optional Cubby integration needs a read-only API key and the API address provided by Cubby. Set the address as `cubby_api_base` in `~/.watch/config.json`.
+
+The watcher checks every five minutes while your Mac is awake. If you configure Healthchecks.io, choose an alert destination you monitor. When it reports a missed check-in, check that the Mac is awake and the watcher is running, then run **Test all sources** in Watches settings.
+
+## Features
+
+- **Glanceable list with smart grouping.** One concise line per watch with custom SVG tool icons (38-icon public pool, customizable per tool). Watches created from the same agent session connect automatically with a vertical rail; toggle **Group by repo** in the filter menu to organize by repository or Orca bot name while preserving sort order inside each group.
+- **Short summaries with Primary + Backup models.** Each watch gets a short title, a one-line "waiting for", what changed, and up to four "when it fires" bullets. Pick any model connected in your Orca (**frontier models listed first** — Claude, Codex, Gemini, Grok — followed by other connected models, custom commands, or off) plus a **Backup model** that runs automatically if the primary fails or hits a usage limit.
+- **Inline rename that teaches future summaries.** Click the pencil beside a title to give it your own name; recent renames guide future summary titles automatically.
+- **Watchable tools & connectors Settings.** Click the gear icon to scan connected Orca MCP servers alongside built-in watch pollers, expand aggregators (such as Composio), save an API key in macOS Keychain for **any** built-in or custom tool, and customize each tool's icon.
+- **Guided card editing & formatted markdown.** Click **Edit** right in the detail action bar to tweak key sections (*Waiting for*, *When it changes*, *Do without asking*, *Give up*) in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`. Both the Card and Write-up drawers render formatted markdown.
+- **Customizable status bar.** Choose between *Neutral + highlight unread & errors* (default), *Always neutral*, or *Full color*, pick your display format (*Full*, *Compact*, *Count only*, or *Hidden*), and clear unread `· N new` counts automatically when you open the **Changed** tab.
+- **Open session.** Jumps straight to the terminal or agent conversation that started the watch (preferring the watch's own conversation `session_id`), falling back to its workspace.
+- **Self-contained background watcher.** Bundles the Python watch engine (`engine/`) and agent instructions (`INSTRUCTIONS.md`) directly inside the plugin. New users click **Install & start watcher** in Settings to install the 5-minute background daemon into `~/.watch` (existing `~/.claude/watch` setups continue working automatically with zero downtime) and run **Test all sources** anytime.
+- **Flexible alerts & owner identity.** Zero-config **macOS desktop notifications** work out of the box. Optionally connect a **Slack Bot** (DM + alerts channel + Watch Reader token), route alerts to **Quo, iMessage, Pushover, Discord, or any custom command/webhook**, or add an optional **Healthchecks.io dead-man's-switch** — each with a 1-click **Test** button. Set your own email addresses and Slack user ID so your own messages never trigger a watch.
+- **Closed-session write-ups & Orca session wake.** Automatically reopens sleeping Orca sessions when a watch fires. For closed sessions, pick any Orca-connected model (Claude, Codex, Gemini, OpenCode, Grok) with a backup model for automatic failover.
+- **Abbreviations modal.** Manage long abbreviation lists cleanly in a dedicated modal with separate *Full phrase* and *Short* fields, live search, inline editing, and CSV import/export.
+
+## Known limitations
+
+- **Read-only connector cross-checks in closed-session write-ups:** When a watch fires while its session is closed, Claude CLI can cross-check your read-only MCP connectors (`pickup_tools.json`) during the write-up. Non-Claude CLIs (Codex, Gemini, OpenCode, Grok) run in read-only mode using the watch card and detected change without MCP connector cross-checks until those CLIs expose matching read-only connector allowlists.
+- **Background MCP polling:** Direct API pollers (Email, ClickUp, Quo, Slack, Cubby, Sheets, Drive, Composio) are 100% agent-agnostic and spend zero AI tokens. Generic `--source mcp` background polling currently reads local `stdio` servers from `~/.claude.json` / `.mcp.json`.
+
+## How it works
+
+`src/worker.ts` manages the bundled Python engine (`engine/watch.py`), reads `~/.watch` (falling back automatically to `~/.claude/watch` if present), enriches each watch with live Orca workspace and session metadata (`src/logic.ts`), discovers connected Orca MCP servers, Composio apps, and models, and serves the custom Orca frame (`panel/index.html`, `panel/app.js`, `panel/styles.css`, `panel/icons.js`). It never sends watch baselines to the panel and stores all API keys in macOS Keychain (`orca-watches`, with automatic fallback to legacy `vaulta-watch`).
+
+## Develop
+
+```sh
+orca plugin test .          # worker and logic tests (machine mocked out)
+orca plugin validate .      # validate manifest and capabilities
+npx -p typescript@5 tsc -p . --noEmit
+orca plugin dev load .      # needs --approve <fingerprint> on first load or capability changes
+```

@@ -1,0 +1,2311 @@
+/* Watches custom Orca frame panel.
+ * Communicates strictly through window.orca.plugin + window.orca.storage.
+ * Uses window.WATCH_ICONS (panel/icons.js) for the public SVG icon pool and UI chrome.
+ */
+;(function () {
+  'use strict'
+
+  const root = document.getElementById('app')
+  const ICONS = () => window.WATCH_ICONS || {
+    ICON_POOL: [],
+    ICON_MAP: {},
+    UI_ICONS: {},
+    CATEGORIES: [],
+    defaultIconForTool: () => 'plug',
+    renderIcon: () => '',
+  }
+
+  const SOURCES = {
+    gmail: 'Email',
+    clickup: 'ClickUp',
+    quo: 'Quo',
+    slack: 'Slack',
+    cubby: 'Cubby',
+    sheets: 'Sheet',
+    drive: 'Drive',
+    command: 'CLI / Script',
+    mcp: 'Connector',
+  }
+
+  const SORTS = [
+    { value: 'recent', label: 'Most recent' },
+    { value: 'deadline', label: 'Gives up soonest' },
+    { value: 'checked', label: 'Checked longest ago' },
+    { value: 'name', label: 'Name' },
+  ]
+
+  const PRIMARY_MODELS = [
+    { value: 'haiku', label: 'Claude Haiku (default)' },
+    { value: 'codex-luna', label: 'Codex (GPT Luna)' },
+    { value: 'gemini-flash', label: 'Gemini (Flash Lite)' },
+    { value: 'custom', label: 'My own command' },
+    { value: 'off', label: 'Off: shorten without a model' },
+  ]
+
+  const BACKUP_MODELS = [
+    { value: 'none', label: 'None' },
+    { value: 'haiku', label: 'Claude Haiku' },
+    { value: 'codex-luna', label: 'Codex (GPT Luna)' },
+    { value: 'gemini-flash', label: 'Gemini (Flash Lite)' },
+    { value: 'custom', label: 'My own backup command' },
+  ]
+
+  const REVISE_AGENTS = ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'cursor']
+
+  const STATUS_BAR_TONES = [
+    {
+      value: 'neutral-alerts',
+      label: 'Neutral + highlight unread & errors',
+      swatches: [
+        { cls: 'swatch-neutral', title: 'Waiting (neutral)' },
+        { cls: 'swatch-success', title: 'Unread changes (green)' },
+        { cls: 'swatch-danger', title: 'Errors (red)' },
+      ],
+    },
+    {
+      value: 'neutral',
+      label: 'Always neutral (white / gray)',
+      swatches: [
+        { cls: 'swatch-neutral', title: 'Always neutral' },
+      ],
+    },
+    {
+      value: 'full',
+      label: 'Full color (blue waiting, green new, red errors)',
+      swatches: [
+        { cls: 'swatch-accent', title: 'Waiting (blue)' },
+        { cls: 'swatch-success', title: 'Unread changes (green)' },
+        { cls: 'swatch-danger', title: 'Errors (red)' },
+      ],
+    },
+  ]
+
+  const STATUS_BAR_FORMATS = [
+    { value: 'full', label: 'Full (2 waiting · 1 new)' },
+    { value: 'compact', label: 'Compact (2 · 1 new)' },
+    { value: 'count', label: 'Waiting count only (2)' },
+    { value: 'hidden', label: 'Hidden' },
+  ]
+
+  const state = {
+    view: 'list', // 'list' | 'detail' | 'settings'
+    board: { rows: [], repos: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '' },
+    now: Date.now(),
+    tab: 'waiting',
+    sort: 'recent',
+    source: '',
+    repo: '',
+    query: '',
+    showFilters: false,
+    showHidden: false,
+    groupByRepo: false,
+    hidden: [],
+    selectedId: '',
+    detail: { id: '', card: '', pickup: '', loading: false },
+    nameDraft: null,
+    editOpen: false,
+    editMode: 'guided', // 'guided' | 'raw'
+    rawDraft: '',
+    guidedFields: [], // [{ heading, value }]
+    problems: [],
+    confirmStop: false,
+    note: null,
+    busy: '',
+    // Settings state
+    settings: null,
+    settingsLoading: false,
+    settingsDirty: false,
+    iconPickerTool: '', // tool id whose icon picker is open
+    iconPickerQuery: '',
+    expandedTool: '', // tool id whose info/setup drawer is expanded
+    showAddTool: false,
+    toneMenuOpen: false,
+    // Add API key form (supports any separate/custom tool or built-in preset)
+    addKeyPreset: 'custom', // 'custom' | 'COMPOSIO_CONSUMER_KEY' | 'CLICKUP_API_TOKEN' | 'QUO_API_KEY' | 'CUBBY_READONLY_API_KEY'
+    customToolName: '',
+    customKeyName: '',
+    customKeyTouched: false,
+    // Abbreviations modal
+    abbrModalOpen: false,
+    abbrSearch: '',
+    abbrNewLong: '',
+    abbrNewShort: '',
+    abbrEditIdx: -1,
+    abbrEditLong: '',
+    abbrEditShort: '',
+    abbrImportOpen: false,
+    abbrCsvDraft: '',
+    sourceReport: '',
+    // Switch session picker in Detail view
+    switchOpen: false,
+    switchLoading: false,
+    switchTargets: [],
+    switchQuery: '',
+  }
+
+  // --------------------------------------------------------------------------- helpers
+
+  function esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+  }
+
+  function renderInlineMd(text) {
+    let s = esc(text)
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>')
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    s = s.replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;!?]|$)/g, '$1<em>$2</em>')
+    return s
+  }
+
+  function renderMarkdown(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n')
+    const out = []
+    let listTag = ''
+    let para = []
+
+    const flushPara = () => {
+      if (!para.length) return
+      out.push(`<p>${para.map(renderInlineMd).join('<br>')}</p>`)
+      para = []
+    }
+    const flushList = () => {
+      if (!listTag) return
+      out.push(`</${listTag}>`)
+      listTag = ''
+    }
+
+    for (const raw of lines) {
+      const line = raw.trim()
+      if (!line) {
+        flushPara()
+        flushList()
+        continue
+      }
+      const h = line.match(/^(#{1,3})\s+(.+)$/)
+      if (h) {
+        flushPara()
+        flushList()
+        const lvl = h[1].length
+        out.push(`<h${lvl}>${renderInlineMd(h[2])}</h${lvl}>`)
+        continue
+      }
+      if (/^[-*_]{3,}$/.test(line)) {
+        flushPara()
+        flushList()
+        out.push('<div class="divider"></div>')
+        continue
+      }
+      const bq = line.match(/^>\s?(.*)$/)
+      if (bq) {
+        flushPara()
+        flushList()
+        out.push(`<blockquote>${renderInlineMd(bq[1])}</blockquote>`)
+        continue
+      }
+      const ul = line.match(/^[-*•]\s+(.+)$/)
+      if (ul) {
+        flushPara()
+        if (listTag !== 'ul') { flushList(); listTag = 'ul'; out.push('<ul>') }
+        out.push(`<li>${renderInlineMd(ul[1])}</li>`)
+        continue
+      }
+      const ol = line.match(/^\d+\.\s+(.+)$/)
+      if (ol) {
+        flushPara()
+        if (listTag !== 'ol') { flushList(); listTag = 'ol'; out.push('<ol>') }
+        out.push(`<li>${renderInlineMd(ol[1])}</li>`)
+        continue
+      }
+      flushList()
+      para.push(line)
+    }
+    flushPara()
+    flushList()
+    return out.join('')
+  }
+
+  function sourceName(s) {
+    return SOURCES[s] || (s ? s[0].toUpperCase() + s.slice(1) : 'Other')
+  }
+
+  function uiIcon(name, size) {
+    const lib = ICONS()
+    const svg = (lib.UI_ICONS && lib.UI_ICONS[name]) || ''
+    if (!svg) return ''
+    const sz = size || 15
+    const sized = svg.replace(/<svg\b/, `<svg width="${sz}" height="${sz}"`)
+    return `<span class="icon-svg" aria-hidden="true">${sized}</span>`
+  }
+
+  function toolIconSvg(toolKey, label, size) {
+    const lib = ICONS()
+    const overrides = (state.settings && state.settings.iconOverrides) || state.board.iconOverrides || {}
+    const k = String(toolKey || '').toLowerCase()
+    const stripped = k.replace(/^mcp:/, '')
+    const chosenId = overrides[k] || overrides[stripped] || lib.defaultIconForTool(stripped || k, label || stripped)
+    const svg = lib.renderIcon ? lib.renderIcon(chosenId, { size: size || 16 }) : ''
+    return `<span class="icon-svg" aria-hidden="true">${svg}</span>`
+  }
+
+  function ago(sec, nowMs) {
+    if (sec == null) return 'never'
+    const s = Math.max(0, Math.round(nowMs / 1000 - sec))
+    if (s < 60) return 'now'
+    if (s < 3600) return `${Math.round(s / 60)}m`
+    if (s < 86400) return `${Math.round(s / 3600)}h`
+    return `${Math.round(s / 86400)}d`
+  }
+
+  function since(sec, nowMs) {
+    const a = ago(sec, nowMs)
+    return a === 'never' ? 'never' : a === 'now' ? 'just now' : `${a} ago`
+  }
+
+  function left(sec, nowMs) {
+    if (sec == null) return ''
+    const s = Math.round(sec - nowMs / 1000)
+    if (s <= 0) return ''
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m left`
+    if (s < 86400) return `${Math.round(s / 3600)}h left`
+    return `${Math.round(s / 86400)}d left`
+  }
+
+  function statusWord(r) {
+    switch (r.status) {
+      case 'open': return r.fails >= 6 ? 'Cannot read' : 'Waiting'
+      case 'picking_up': return 'Writing up'
+      case 'delivered': return 'Handed to session'
+      case 'picked_up': return 'Written up'
+      case 'stopped': return 'Stopped'
+      case 'expired': return 'Gave up'
+      default: return r.status || 'Unknown'
+    }
+  }
+
+  function statusBadgeClass(r) {
+    if (r.status === 'open') return r.fails >= 6 ? 'badge-danger' : 'badge-accent'
+    if (r.bucket === 'changed') return 'badge-success'
+    if (r.status === 'expired') return 'badge-warning'
+    return 'badge-muted'
+  }
+
+  function clip(text, max) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim()
+    if (t.length <= max) return t
+    const cut = t.slice(0, max - 1)
+    const sp = cut.lastIndexOf(' ')
+    return (sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:.-]+$/, '') + '…'
+  }
+
+  function declutter(text) {
+    return String(text || '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\b(?:thread|message|task|watch|id)\s+[0-9a-z]{8,}\b/gi, ' ')
+      .replace(/\b[0-9a-f]{12,}\b/g, ' ')
+      .replace(/(?:~|\/)[\w./-]*\/[\w.-]+/g, ' ')
+      .replace(/\s+([,.;:])/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  function displayOf(r) {
+    const base = r.summary || {
+      title: clip((declutter(r.label).split(/(?<=[.;!?])\s|\s[—–-]\s/)[0] || r.label), 44),
+      waiting: clip(declutter(r.waitingFor).split(/(?<=[.;!?])\s/)[0] || '', 110),
+      onFire: String(r.onFire || '').split(/\s\/\s|\n+/).map(s => declutter(s.replace(/^[-*•\s]+/, ''))).filter(Boolean).slice(0, 4).map(s => clip(s, 64)),
+      changed: '',
+    }
+    return r.name ? { ...base, title: r.name } : base
+  }
+
+  function rowSummaryLine(r, nowMs) {
+    const parts = [sourceName(r.source)]
+    if (r.bucket === 'waiting') {
+      if (r.fails >= 6) parts.push('cannot read the tool')
+      else parts.push(`checked ${since(r.lastChecked, nowMs)}`)
+      const l = left(r.expires, nowMs)
+      if (l) parts.push(l)
+    } else if (r.bucket === 'changed') {
+      parts.push(`changed ${since(r.fired, nowMs)}`)
+    } else {
+      parts.push(`${statusWord(r).toLowerCase()} ${since(r.closed ?? r.lastChecked, nowMs)}`)
+    }
+    if (r.repo) parts.push(r.repo)
+    return parts.join(' · ')
+  }
+
+  function whenStr(sec) {
+    if (sec == null) return '—'
+    return new Date(sec * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+  }
+
+  function pickupProblem(pickup) {
+    if (!/did not finish|ended with an error/i.test(pickup || '')) return ''
+    if (/spend limit|usage/i.test(pickup)) return 'The write-up did not finish: the usage limit was reached.'
+    return 'The write-up did not finish.'
+  }
+
+  // Guided card parser & applier (mirrors src/logic.ts)
+  function parseCard(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n')
+    const preamble = []
+    const sections = []
+    let cur = null
+    for (const line of lines) {
+      const m = line.match(/^##\s+(.+?)\s*$/)
+      if (m) {
+        if (cur) sections.push({ heading: cur.heading, body: cur.lines.join('\n').trim() })
+        cur = { heading: m[1], lines: [] }
+      } else if (cur) {
+        cur.lines.push(line)
+      } else {
+        preamble.push(line)
+      }
+    }
+    if (cur) sections.push({ heading: cur.heading, body: cur.lines.join('\n').trim() })
+    return { preamble: preamble.join('\n').trimEnd(), sections }
+  }
+
+  function applyCardEdits(md, updates) {
+    const parsed = parseCard(md)
+    const seen = new Set()
+    const next = parsed.sections.map(sec => {
+      if (Object.prototype.hasOwnProperty.call(updates, sec.heading)) {
+        seen.add(sec.heading)
+        return { heading: sec.heading, body: updates[sec.heading].trim() }
+      }
+      return sec
+    })
+    for (const [heading, body] of Object.entries(updates)) {
+      if (!seen.has(heading) && body.trim()) next.push({ heading, body: body.trim() })
+    }
+    const parts = []
+    if (parsed.preamble.trim()) parts.push(parsed.preamble.trimEnd())
+    for (const s of next) parts.push(`## ${s.heading}\n${s.body}`)
+    return parts.join('\n\n') + '\n'
+  }
+
+  function buildGuidedFields(md) {
+    const parsed = parseCard(md)
+    const primaryRe = /^(waiting for|when it (changes|fires)|check when it fires|do without asking|needs .*ok|tell you|give up)/i
+    const picked = parsed.sections.filter(s => primaryRe.test(s.heading))
+    if (picked.length) return picked.map(s => ({ heading: s.heading, value: s.body }))
+    return [
+      { heading: 'Waiting for', value: '' },
+      { heading: 'When it changes', value: '' },
+      { heading: 'Do without asking', value: '' },
+      { heading: 'Give up', value: '' },
+    ]
+  }
+
+  // --------------------------------------------------------------------------- data & actions
+
+  function takeBoard(b) {
+    state.board = {
+      rows: [],
+      repos: [],
+      iconOverrides: {},
+      enabledTools: [],
+      readAt: 0,
+      error: '',
+      ...(b || {}),
+    }
+    state.now = Date.now()
+    if (state.view === 'detail' && !state.board.rows.some(r => r.id === state.selectedId)) {
+      state.view = 'list'
+      state.selectedId = ''
+    }
+    render()
+  }
+
+  async function reloadBoard() {
+    state.busy = 'refresh'
+    render()
+    try {
+      takeBoard(await window.orca.plugin.request('watches.list', { fresh: true }))
+    } finally {
+      state.busy = ''
+      render()
+    }
+  }
+
+  async function openDetail(id) {
+    state.view = 'detail'
+    state.selectedId = id
+    state.nameDraft = null
+    state.editOpen = false
+    state.editMode = 'guided'
+    state.problems = []
+    state.confirmStop = false
+    state.switchOpen = false
+    state.switchTargets = []
+    state.note = null
+    state.detail = { id, card: '', pickup: '', loading: true }
+    render()
+    try {
+      const d = await window.orca.plugin.request('watches.detail', { id })
+      if (state.selectedId === id) {
+        state.detail = { id, card: d.card || '', pickup: d.pickup || '', loading: false }
+        render()
+      }
+    } catch {
+      if (state.selectedId === id) {
+        state.detail = { id, card: '', pickup: '', loading: false }
+        render()
+      }
+    }
+  }
+
+  function startEditCard() {
+    state.editOpen = true
+    state.editMode = 'guided'
+    state.rawDraft = state.detail.card || ''
+    state.guidedFields = buildGuidedFields(state.rawDraft)
+    state.problems = []
+    state.note = null
+    render()
+  }
+
+  function switchEditMode(mode) {
+    if (mode === state.editMode) return
+    if (mode === 'raw') {
+      const updates = {}
+      for (const f of state.guidedFields) updates[f.heading] = f.value
+      state.rawDraft = applyCardEdits(state.rawDraft, updates)
+    } else {
+      state.guidedFields = buildGuidedFields(state.rawDraft)
+    }
+    state.editMode = mode
+    render()
+  }
+
+  async function saveCard(id) {
+    let text = state.rawDraft
+    if (state.editMode === 'guided') {
+      const updates = {}
+      for (const f of state.guidedFields) updates[f.heading] = f.value
+      text = applyCardEdits(state.rawDraft, updates)
+    }
+    state.busy = 'save'
+    render()
+    try {
+      const o = await window.orca.plugin.request('watches.saveCard', { id, text })
+      state.problems = o.problems || []
+      state.note = { tone: o.ok ? 'success' : 'danger', text: o.message }
+      if (o.ok) {
+        state.editOpen = false
+        const d = await window.orca.plugin.request('watches.detail', { id })
+        state.detail = { id, card: d.card || '', pickup: d.pickup || '', loading: false }
+      }
+    } catch (err) {
+      state.note = { tone: 'danger', text: `Save failed: ${String(err && err.message || err).slice(0, 140)}` }
+    } finally {
+      state.busy = ''
+      render()
+    }
+  }
+
+  async function saveName(id, title) {
+    state.busy = 'rename'
+    render()
+    try {
+      const o = await window.orca.plugin.request('watches.rename', { id, title })
+      state.note = { tone: o.ok ? 'success' : 'danger', text: o.message }
+      if (o.ok) state.nameDraft = null
+    } finally {
+      state.busy = ''
+      render()
+    }
+  }
+
+  async function openSwitchSession() {
+    if (!window.orca || !window.orca.plugin) return
+    if (state.switchOpen) {
+      state.switchOpen = false
+      render()
+      return
+    }
+    state.switchOpen = true
+    state.switchLoading = true
+    state.switchTargets = []
+    state.switchQuery = ''
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.listTargets', {})
+      state.switchTargets = Array.isArray(res && res.targets) ? res.targets : []
+    } catch {
+      state.switchTargets = []
+    }
+    state.switchLoading = false
+    render()
+  }
+
+  async function applyReassign(targetIdx) {
+    const t = state.switchTargets[targetIdx]
+    if (!t || !state.selectedId || !window.orca || !window.orca.plugin) return
+    state.busy = 'reassign'
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.reassign', {
+        id: state.selectedId,
+        workspaceId: t.workspaceId,
+        cwd: t.cwd,
+        terminalId: t.terminalId,
+        sessionId: t.sessionId,
+        agent: t.agent,
+      })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+      if (res.ok) state.switchOpen = false
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not switch session.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function runAction(kind, id) {
+    state.busy = kind
+    state.note = null
+    render()
+    try {
+      const o = await window.orca.plugin.request(`watches.${kind}`, { id }, { timeoutMs: 60000 })
+      state.note = { tone: o.ok ? 'success' : 'danger', text: o.message }
+      if (kind === 'stop') state.confirmStop = false
+    } catch (err) {
+      state.note = { tone: 'danger', text: `That did not work: ${String(err && err.message || err).slice(0, 160)}` }
+    } finally {
+      state.busy = ''
+      render()
+    }
+  }
+
+  async function toggleHidden(id) {
+    const next = state.hidden.includes(id) ? state.hidden.filter(x => x !== id) : [...state.hidden, id]
+    state.hidden = next
+    render()
+    await window.orca.storage.set('hidden', next).catch(() => undefined)
+  }
+
+  async function openSettings(refreshTools) {
+    state.view = 'settings'
+    state.note = null
+    state.iconPickerTool = ''
+    state.settingsLoading = true
+    render()
+    try {
+      state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: !!refreshTools }, { timeoutMs: 30000 })
+      state.settingsDirty = false
+    } catch (err) {
+      state.note = { tone: 'danger', text: `Could not load settings: ${String(err && err.message || err).slice(0, 140)}` }
+    } finally {
+      state.settingsLoading = false
+      render()
+    }
+  }
+
+  async function persistToolsFromSettings() {
+    if (!state.settings) return
+    const enabledTools = state.settings.tools.filter(t => t.enabled).map(t => t.id)
+    const enabledSubItems = {}
+    for (const t of state.settings.tools) {
+      if (Array.isArray(t.children)) {
+        enabledSubItems[t.id] = t.children.filter(c => c.enabled).map(c => c.id)
+      }
+    }
+    const o = await window.orca.plugin.request('watches.saveTools', { enabledTools, enabledSubItems })
+    state.note = { tone: o.ok ? 'success' : 'danger', text: o.message }
+    render()
+  }
+
+  async function saveModelAndPrefs() {
+    if (!state.settings) return
+    state.busy = 'saveSettings'
+    render()
+    try {
+      const o = await window.orca.plugin.request('watches.saveSettings', {
+        summarizer: state.settings.summarizer,
+        summarizerCommand: state.settings.summarizerCommand,
+        summarizerBackup: state.settings.summarizerBackup,
+        summarizerBackupCommand: state.settings.summarizerBackupCommand,
+        abbreviations: state.settings.abbreviations,
+        reviseAgent: state.settings.reviseAgent,
+        statusBarTone: state.settings.statusBarTone,
+        statusBarFormat: state.settings.statusBarFormat,
+      })
+      state.settingsDirty = false
+      state.note = { tone: o.ok ? 'success' : 'danger', text: o.message }
+    } catch (err) {
+      state.note = { tone: 'danger', text: `Could not save settings: ${String(err && err.message || err).slice(0, 140)}` }
+    } finally {
+      state.busy = ''
+      render()
+    }
+  }
+
+  async function pickIcon(toolKey, iconId) {
+    const o = await window.orca.plugin.request('watches.setIcon', { toolKey, iconId })
+    if (state.settings) state.settings.iconOverrides = o.iconOverrides || {}
+    state.board.iconOverrides = o.iconOverrides || {}
+    state.iconPickerTool = ''
+    state.note = { tone: o.ok ? 'success' : 'danger', text: o.message }
+    render()
+  }
+
+  async function setupToolKey(keyName) {
+    if (!window.orca || !window.orca.plugin || !keyName) return
+    state.busy = `key:${keyName}`
+    state.note = { tone: 'info', text: 'Opening macOS Keychain prompt…' }
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.setupKey', { keyName })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+      if (res.ok) {
+        state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
+      }
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not open Keychain prompt.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function launchSetupAgent(toolId, toolName) {
+    if (!window.orca || !window.orca.plugin) return
+    state.busy = `agent:${toolId}`
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.setupWithAgent', { toolId, toolName })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not start setup agent.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function runInstallDaemon() {
+    if (!window.orca || !window.orca.plugin) return
+    state.busy = 'install-daemon'
+    state.note = { tone: 'info', text: 'Installing & starting background watcher…' }
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.installDaemon', {})
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+      if (res.ok) state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not install background watcher.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function runCheckSources() {
+    if (!window.orca || !window.orca.plugin) return
+    state.busy = 'check-sources'
+    state.sourceReport = ''
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.checkSources', {}, { timeoutMs: 50000 })
+      state.sourceReport = res.report || res.message
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not run source check.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function saveEngineSettings() {
+    if (!window.orca || !window.orca.plugin || !state.settings || !state.settings.engineConfig) return
+    state.busy = 'save-engine'
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.saveEngineConfig', state.settings.engineConfig)
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not save alerts & engine settings.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function sendTestAlert(channel) {
+    if (!window.orca || !window.orca.plugin) return
+    state.busy = `test:${channel}`
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.testAlert', { channel })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+    } catch {
+      state.note = { tone: 'danger', text: `Test alert (${channel}) failed.` }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function saveAnyApiKey() {
+    if (!window.orca || !window.orca.plugin) return
+    if (state.addKeyPreset !== 'custom') {
+      await setupToolKey(state.addKeyPreset)
+      return
+    }
+    const toolName = state.customToolName.trim()
+    const keyName = state.customKeyName.trim().toUpperCase()
+    if (!toolName || !keyName) {
+      state.note = { tone: 'danger', text: 'Enter both a tool name and a Keychain key name (e.g. LINEAR_API_KEY).' }
+      render()
+      return
+    }
+    state.busy = 'custom-key'
+    state.note = { tone: 'info', text: 'Opening macOS Keychain prompt…' }
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.setupCustomKey', { toolName, keyName })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+      if (res.ok) {
+        state.customToolName = ''
+        state.customKeyName = ''
+        state.customKeyTouched = false
+        state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
+      }
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not open Keychain prompt.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  function suggestKeyName(toolName) {
+    const slug = String(toolName || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+    return slug ? `${slug}_API_KEY` : ''
+  }
+
+  // Abbreviations helpers (structured pairs <-> long=short text, plus CSV import/export)
+  function parseAbbrPairs(text) {
+    return String(text || '')
+      .split(/\r?\n/)
+      .map(line => {
+        const eq = line.indexOf('=')
+        if (eq <= 0) return null
+        const long = line.slice(0, eq).trim()
+        const short = line.slice(eq + 1).trim()
+        return long && short ? { long, short } : null
+      })
+      .filter(Boolean)
+  }
+
+  function serializeAbbrPairs(pairs) {
+    return pairs.map(p => `${p.long}=${p.short}`).join('\n')
+  }
+
+  function parseCsvAbbr(text) {
+    const out = []
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n')
+    const splitCsv = line => {
+      const cols = []
+      let cur = ''
+      let q = false
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i]
+        if (q) {
+          if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++ }
+          else if (ch === '"') q = false
+          else cur += ch
+        } else if (ch === '"') q = true
+        else if (ch === ',') { cols.push(cur.trim()); cur = '' }
+        else cur += ch
+      }
+      cols.push(cur.trim())
+      return cols
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i].trim()
+      if (!raw) continue
+      let long = ''
+      let short = ''
+      if (raw.includes(',')) {
+        const cols = splitCsv(raw)
+        long = cols[0] || ''
+        short = cols[1] || ''
+      } else if (raw.includes('=')) {
+        const eq = raw.indexOf('=')
+        long = raw.slice(0, eq).trim()
+        short = raw.slice(eq + 1).trim()
+      }
+      if (!long || !short) continue
+      if (i === 0 && /^(full|long|phrase|term|name|original)/i.test(long) && /^(short|abbr|abbreviation|code|replacement)/i.test(short)) continue
+      out.push({ long, short })
+    }
+    return out
+  }
+
+  async function saveAbbrPairs(pairs, toastText) {
+    if (!state.settings) return
+    const text = serializeAbbrPairs(pairs)
+    state.settings.abbreviations = text
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.saveSettings', { abbreviations: text })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.ok ? (toastText || 'Abbreviations saved.') : res.message }
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not save abbreviations.' }
+    }
+    render()
+  }
+
+  function exportAbbrCsv() {
+    if (!state.settings) return
+    const pairs = parseAbbrPairs(state.settings.abbreviations)
+    const escCsv = s => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+    const csv = ['Full phrase,Short', ...pairs.map(p => `${escCsv(p.long)},${escCsv(p.short)}`)].join('\n') + '\n'
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'watches-abbreviations.csv'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  function renderModelSelectOptions(availableModels, currentValue, isBackup) {
+    const models = Array.isArray(availableModels) ? availableModels : []
+    const frontier = models.filter(m => m.tier === 'frontier')
+    const other = models.filter(m => m.tier !== 'frontier')
+    const knownValues = new Set(models.map(m => m.value))
+    knownValues.add('custom')
+    knownValues.add(isBackup ? 'none' : 'off')
+
+    const legacyLabels = {
+      haiku: 'Claude · Haiku (default preset)',
+      'codex-luna': 'Codex · GPT Luna (preset)',
+      'gemini-flash': 'Gemini · Flash Lite (preset)',
+    }
+
+    const parts = []
+    if (isBackup) {
+      parts.push(`<option value="none" ${currentValue === 'none' ? 'selected' : ''}>None</option>`)
+    }
+    if (currentValue && !knownValues.has(currentValue)) {
+      const lbl = legacyLabels[currentValue] || currentValue
+      parts.push(`<option value="${esc(currentValue)}" selected>${esc(lbl)}</option>`)
+    }
+    if (frontier.length) {
+      parts.push(`<optgroup label="Frontier models">${frontier.map(m => `<option value="${esc(m.value)}" ${currentValue === m.value ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`)
+    }
+    if (other.length) {
+      parts.push(`<optgroup label="Other connected models">${other.map(m => `<option value="${esc(m.value)}" ${currentValue === m.value ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`)
+    }
+    if (!models.length) {
+      const fallback = isBackup ? BACKUP_MODELS.filter(m => m.value !== 'none' && m.value !== 'custom') : PRIMARY_MODELS.filter(m => m.value !== 'off' && m.value !== 'custom')
+      parts.push(`<optgroup label="Models">${fallback.map(m => `<option value="${esc(m.value)}" ${currentValue === m.value ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`)
+    }
+    const extra = isBackup
+      ? `<option value="custom" ${currentValue === 'custom' ? 'selected' : ''}>My own backup command</option>`
+      : `<option value="custom" ${currentValue === 'custom' ? 'selected' : ''}>My own command</option><option value="off" ${currentValue === 'off' ? 'selected' : ''}>Off: shorten without a model</option>`
+    parts.push(`<optgroup label="Other options">${extra}</optgroup>`)
+    return parts.join('')
+  }
+
+  function renderAbbrModal() {
+    if (!state.abbrModalOpen || !state.settings) return ''
+    const all = parseAbbrPairs(state.settings.abbreviations)
+    const q = state.abbrSearch.trim().toLowerCase()
+    const filtered = all
+      .map((item, idx) => ({ ...item, idx }))
+      .filter(it => !q || it.long.toLowerCase().includes(q) || it.short.toLowerCase().includes(q))
+
+    return `
+      <div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Manage abbreviations">
+        <div class="modal-sheet">
+          <div class="modal-header">
+            <div class="row">
+              <strong style="font-size:14px;">Abbreviations</strong>
+              <span class="badge badge-muted">${all.length}</span>
+            </div>
+            <button type="button" class="icon-btn" data-action="close-abbr-modal" aria-label="Close">${uiIcon('x', 15)}</button>
+          </div>
+
+          <div class="modal-body">
+            <div class="muted text-xs">Used automatically in every watch title and summary.</div>
+
+            <div class="abbr-add-grid">
+              <input class="input" id="abbr-new-long" placeholder="Full phrase (e.g. Acme Supply)" value="${esc(state.abbrNewLong)}" />
+              <input class="input" id="abbr-new-short" placeholder="Short (Acme)" value="${esc(state.abbrNewShort)}" />
+              <button type="button" class="btn btn-primary" data-action="add-abbr" style="height:31px;">${uiIcon('plus', 13)} Add</button>
+            </div>
+
+            <div class="row-between" style="gap:6px;">
+              <div class="search-wrap" style="flex:1;">
+                <span class="search-icon">${uiIcon('search', 13)}</span>
+                <input class="input" type="search" id="abbr-search" placeholder="Filter ${all.length} rules…" value="${esc(state.abbrSearch)}" />
+              </div>
+              <button type="button" class="btn btn-sm" data-action="toggle-abbr-import">${state.abbrImportOpen ? 'Hide CSV' : 'Import CSV'}</button>
+              ${all.length ? `<button type="button" class="btn btn-sm btn-ghost" data-action="export-abbr-csv" title="Download CSV">Export</button>` : ''}
+            </div>
+
+            ${state.abbrImportOpen ? `
+              <div class="card-box stack">
+                <div class="row-between">
+                  <span class="text-xs" style="font-weight:600;">Import from CSV (Full phrase, Short)</span>
+                  <label class="btn btn-sm" style="cursor:pointer;">
+                    Choose .csv file
+                    <input type="file" id="abbr-csv-file" accept=".csv,.txt,text/csv" style="display:none;" />
+                  </label>
+                </div>
+                <textarea class="textarea mono" id="abbr-csv-paste" rows="4" placeholder="Acme Supply,Acme&#10;Northstar Tools,Northstar&#10;Summit Services,SS">${esc(state.abbrCsvDraft)}</textarea>
+                <div class="row">
+                  <button type="button" class="btn btn-sm btn-primary" data-action="apply-abbr-csv">${uiIcon('check', 13)} Import rows</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-action="toggle-abbr-import">Cancel</button>
+                </div>
+              </div>
+            ` : ''}
+
+            ${filtered.length ? `
+              <div class="abbr-list">
+                ${filtered.map(it => state.abbrEditIdx === it.idx ? `
+                  <div class="abbr-row-edit">
+                    <div class="key-form-grid">
+                      <input class="input" id="abbr-edit-long" value="${esc(state.abbrEditLong)}" placeholder="Full phrase" />
+                      <input class="input" id="abbr-edit-short" value="${esc(state.abbrEditShort)}" placeholder="Short form" />
+                    </div>
+                    <div class="row">
+                      <button type="button" class="btn btn-sm btn-primary" data-action="save-edit-abbr">${uiIcon('check', 13)} Save</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-action="cancel-edit-abbr">Cancel</button>
+                    </div>
+                  </div>
+                ` : `
+                  <div class="abbr-row">
+                    <div class="row" style="min-width:0;flex:1;gap:6px;">
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(it.long)}">${esc(it.long)}</span>
+                      <span class="muted">→</span>
+                      <span class="badge">${esc(it.short)}</span>
+                    </div>
+                    <div class="row" style="gap:2px;flex-shrink:0;">
+                      <button type="button" class="icon-btn" style="width:24px;height:24px;" data-edit-abbr="${it.idx}" title="Edit" aria-label="Edit">${uiIcon('edit', 13)}</button>
+                      <button type="button" class="icon-btn danger" style="width:24px;height:24px;" data-delete-abbr="${it.idx}" title="Delete" aria-label="Delete">${uiIcon('x', 13)}</button>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<div class="empty-state" style="padding:18px 8px;"><div class="text-xs">${q ? 'No matching abbreviations.' : 'No abbreviations yet. Add one above or import a CSV.'}</div></div>`}
+          </div>
+
+          <div class="modal-footer">
+            <span class="muted text-xs">Changes save automatically.</span>
+            <button type="button" class="btn btn-primary" data-action="close-abbr-modal">Done</button>
+          </div>
+        </div>
+      </div>
+    `
+  }
+
+  // --------------------------------------------------------------------------- rendering
+
+  function renderListView() {
+    const b = state.board
+    const hSet = new Set(state.hidden)
+    const counts = { waiting: 0, changed: 0, ended: 0 }
+    for (const r of b.rows) if (!hSet.has(r.id)) counts[r.bucket]++
+
+    const q = state.query.trim().toLowerCase()
+    let rows = b.rows.filter(r =>
+      (state.showHidden ? true : r.bucket === state.tab) &&
+      (state.source === '' || r.source === state.source) &&
+      (state.showHidden ? hSet.has(r.id) : !hSet.has(r.id)) &&
+      (state.repo === '' || r.repo === state.repo) &&
+      (!q || [r.label, r.name, (r.summary && r.summary.title) || '', r.what, r.waitingFor, r.workspaceName, r.repo, r.id].some(s => String(s || '').toLowerCase().includes(q))),
+    )
+    const act = r => Math.max(r.fired || 0, r.closed || 0, r.started || 0)
+    if (state.sort === 'name') rows.sort((a, z) => displayOf(a).title.localeCompare(displayOf(z).title))
+    else if (state.sort === 'deadline') rows.sort((a, z) => (a.expires ?? Infinity) - (z.expires ?? Infinity))
+    else if (state.sort === 'checked') rows.sort((a, z) => (a.lastChecked ?? 0) - (z.lastChecked ?? 0))
+    else rows.sort((a, z) => act(z) - act(a))
+
+    const sources = [...new Set([...b.rows.map(r => r.source), ...(b.enabledTools || []).filter(t => !t.startsWith('mcp:'))].filter(Boolean))].sort()
+    const filtersOn = state.source !== '' || state.repo !== '' || state.sort !== 'recent' || state.showHidden || state.groupByRepo
+    const hiddenVisibleCount = state.hidden.filter(id => b.rows.some(r => r.id === id)).length
+
+    const renderRowBtn = r => {
+      const d = displayOf(r)
+      const broken = r.status === 'open' && r.fails >= 6
+      const badgeClass = broken ? 'danger' : r.bucket === 'changed' ? 'changed' : ''
+      const iconHtml = broken ? uiIcon('warning', 16) : toolIconSvg(r.source, sourceName(r.source), 16)
+      return `<button type="button" class="watch-row" data-open-id="${esc(r.id)}" role="listitem">
+        <span class="watch-icon-badge ${badgeClass}">${iconHtml}</span>
+        <span class="watch-row-text">
+          <div class="watch-row-title" title="${esc(d.title)}">${esc(d.title)}</div>
+          <div class="watch-row-sub" title="${esc(rowSummaryLine(r, state.now))}">${esc(rowSummaryLine(r, state.now))}</div>
+        </span>
+        <span class="muted">${uiIcon('chevron-right', 14)}</span>
+      </button>`
+    }
+
+    // Group watches linked to the exact same agent session (sessionIds[0]) with a clean vertical rail (no redundant text).
+    const sessionKeyOf = r => (Array.isArray(r.sessionIds) && r.sessionIds.length ? r.sessionIds[0] : '')
+    const renderSessionBlocks = list => {
+      const sessionCounts = new Map()
+      for (const r of list) {
+        const sk = sessionKeyOf(r)
+        if (sk) sessionCounts.set(sk, (sessionCounts.get(sk) || 0) + 1)
+      }
+      const blocks = []
+      const emitted = new Set()
+      for (const r of list) {
+        const sk = sessionKeyOf(r)
+        if (sk && (sessionCounts.get(sk) || 0) >= 2) {
+          if (emitted.has(sk)) continue
+          emitted.add(sk)
+          const groupRows = list.filter(x => sessionKeyOf(x) === sk)
+          blocks.push(`
+            <div class="session-group" role="group" title="Linked to the same agent session" aria-label="${groupRows.length} watches from the same agent session">
+              <div class="session-group-rows">
+                ${groupRows.map(renderRowBtn).join('')}
+              </div>
+            </div>
+          `)
+        } else {
+          blocks.push(renderRowBtn(r))
+        }
+      }
+      return blocks.join('')
+    }
+
+    let listBodyHtml = ''
+    if (rows.length) {
+      if (state.groupByRepo) {
+        const repoOrder = []
+        const byRepo = new Map()
+        for (const r of rows) {
+          const key = r.repo || 'Other'
+          if (!byRepo.has(key)) {
+            byRepo.set(key, [])
+            repoOrder.push(key)
+          }
+          byRepo.get(key).push(r)
+        }
+        listBodyHtml = `<div class="stack">${repoOrder.map(rp => {
+          const groupRows = byRepo.get(rp)
+          return `
+            <div class="repo-group">
+              <div class="repo-group-heading">
+                <span>${esc(rp)}</span>
+                <span class="tab-count">${groupRows.length}</span>
+              </div>
+              <div class="watch-list" role="list">${renderSessionBlocks(groupRows)}</div>
+            </div>
+          `
+        }).join('')}</div>`
+      } else {
+        listBodyHtml = `<div class="watch-list" role="list">${renderSessionBlocks(rows)}</div>`
+      }
+    }
+
+    const listHtml = rows.length
+      ? listBodyHtml
+      : b.readAt === 0 && !b.error
+        ? `<div class="empty-state"><div class="text-xs">Reading your watches…</div></div>`
+        : `<div class="empty-state">
+            ${uiIcon(state.showHidden ? 'eye-off' : 'check', 22)}
+            <div>${esc(state.query || state.source || state.repo ? 'Nothing matches' : state.showHidden ? 'Nothing hidden' : state.tab === 'waiting' ? 'Nothing to wait on' : state.tab === 'changed' ? 'Nothing has changed yet' : 'Nothing ended')}</div>
+          </div>`
+
+    return `
+      <div class="row" style="gap:6px;">
+        <div class="search-wrap" style="flex:1;">
+          <span class="search-icon">${uiIcon('search', 14)}</span>
+          <input class="input" type="search" id="search-input" placeholder="Search watches" value="${esc(state.query)}" aria-label="Search watches" />
+        </div>
+        <button type="button" class="icon-btn ${filtersOn ? 'active' : ''}" data-action="toggle-filters" title="Sort and filter" aria-label="Sort and filter">
+          ${uiIcon('filter', 15)}${filtersOn ? '<span class="dot"></span>' : ''}
+        </button>
+        <button type="button" class="icon-btn" data-action="refresh" title="Refresh" aria-label="Refresh" ${state.busy === 'refresh' ? 'disabled' : ''}>
+          ${uiIcon('refresh', 15)}
+        </button>
+        <button type="button" class="icon-btn" data-action="open-settings" title="Watch settings &amp; icons" aria-label="Watch settings">
+          ${uiIcon('settings', 15)}
+        </button>
+      </div>
+
+      ${state.showFilters ? `
+        <div class="card-box stack">
+          <div>
+            <label class="field-label" for="filter-sort">Sort</label>
+            <select class="select" id="filter-sort">
+              ${SORTS.map(s => `<option value="${s.value}" ${state.sort === s.value ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="filter-repo">Repo</label>
+            <select class="select" id="filter-repo">
+              <option value="">Every repo</option>
+              ${b.repos.map(rp => `<option value="${esc(rp)}" ${state.repo === rp ? 'selected' : ''}>${esc(rp)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="filter-source">Tool</label>
+            <select class="select" id="filter-source">
+              <option value="">Every tool</option>
+              ${sources.map(src => `<option value="${esc(src)}" ${state.source === src ? 'selected' : ''}>${esc(sourceName(src))}</option>`).join('')}
+            </select>
+          </div>
+          <label class="row text-xs" style="cursor:pointer;">
+            <input type="checkbox" class="tool-checkbox" id="filter-group-repo" ${state.groupByRepo ? 'checked' : ''} />
+            <span>Group by repo</span>
+          </label>
+          <label class="row text-xs" style="cursor:pointer;">
+            <input type="checkbox" class="tool-checkbox" id="filter-hidden" ${state.showHidden ? 'checked' : ''} />
+            <span>Show hidden (${hiddenVisibleCount})</span>
+          </label>
+        </div>
+      ` : ''}
+
+      ${b.error ? `<div class="callout warning">${esc(b.error)}</div>` : ''}
+
+      ${state.showHidden ? listHtml : `
+        <div class="tabs" role="tablist" aria-label="Watches by state">
+          <button type="button" class="tab-btn ${state.tab === 'waiting' ? 'active' : ''}" data-tab="waiting" role="tab">Waiting <span class="tab-count">${counts.waiting}</span></button>
+          <button type="button" class="tab-btn ${state.tab === 'changed' ? 'active' : ''}" data-tab="changed" role="tab">Changed <span class="tab-count">${counts.changed}</span></button>
+          <button type="button" class="tab-btn ${state.tab === 'ended' ? 'active' : ''}" data-tab="ended" role="tab">Ended <span class="tab-count">${counts.ended}</span></button>
+        </div>
+        ${listHtml}
+        ${state.tab !== 'waiting' ? `<div class="muted text-xs">Changed and ended watches stay here for 7 days.</div>` : ''}
+      `}
+    `
+  }
+
+  function renderDetailView(r) {
+    const s = displayOf(r)
+    const d = state.detail
+    const isHidden = state.hidden.includes(r.id)
+    const stuck = r.hasPickup && !d.loading ? pickupProblem(d.pickup) : ''
+    const timeText = r.bucket === 'waiting'
+      ? [`checked ${since(r.lastChecked, state.now)}`, left(r.expires, state.now)].filter(Boolean).join(' · ')
+      : r.bucket === 'changed'
+        ? `changed ${since(r.fired, state.now)}`
+        : `${statusWord(r).toLowerCase()} ${since(r.closed ?? r.lastChecked, state.now)}`
+
+    const kvRows = [
+      r.waitingFor ? ['Waiting for', r.waitingFor] : null,
+      r.onFire ? ['When it fires', r.onFire] : null,
+      ['Started', whenStr(r.started)],
+      r.bucket === 'waiting' ? ['Gives up', whenStr(r.expires)] : null,
+      r.fired ? ['Changed', whenStr(r.fired)] : null,
+      r.nudgeDue && r.bucket === 'waiting' ? ['Follow-up due', whenStr(r.nudgeDue)] : null,
+      ['Workspace', r.workspaceName || 'Not an Orca workspace'],
+      ['Watch', r.id],
+    ].filter(Boolean)
+
+    return `
+      <div class="row-between">
+        <button type="button" class="btn btn-ghost" data-action="back-list" style="padding-left:4px;">
+          ${uiIcon('back', 14)} All watches
+        </button>
+        <span class="badge ${statusBadgeClass(r)}">${esc(statusWord(r))}</span>
+      </div>
+
+      <div class="stack-sm">
+        ${state.nameDraft != null ? `
+          <div class="stack-sm">
+            <input class="input" id="rename-input" maxlength="60" value="${esc(state.nameDraft)}" placeholder="${esc((r.summary && r.summary.title) || s.title)}" />
+            <div class="row">
+              <button type="button" class="btn btn-primary" data-action="save-name" ${state.busy ? 'disabled' : ''}>${uiIcon('check', 14)} Save name</button>
+              ${r.name ? `<button type="button" class="btn btn-ghost" data-action="reset-name" ${state.busy ? 'disabled' : ''}>Use summary</button>` : ''}
+              <button type="button" class="btn btn-ghost" data-action="cancel-name">Cancel</button>
+            </div>
+          </div>
+        ` : `
+          <div class="row-between" style="align-items:flex-start;">
+            <h3 class="detail-title">${esc(s.title)}</h3>
+            <button type="button" class="icon-btn" data-action="start-rename" title="Rename watch" aria-label="Rename watch">${uiIcon('edit', 14)}</button>
+          </div>
+        `}
+
+        <div class="row" style="flex-wrap:wrap;">
+          <span class="badge">${toolIconSvg(r.source, sourceName(r.source), 13)} ${esc(sourceName(r.source))}</span>
+          ${r.repo ? `<span class="badge">${esc(r.repo)}</span>` : ''}
+          <span class="muted text-xs">${esc(timeText)}</span>
+        </div>
+      </div>
+
+      <div class="action-bar">
+        <button type="button" class="btn btn-primary" data-action="open-session" ${!r.workspaceId || r.status === 'picking_up' || state.busy ? 'disabled' : ''} title="${esc(r.workspaceId ? 'Bring up the session that started this watch' : 'Its folder is not an Orca workspace')}">
+          ${uiIcon('agent', 14)} Open session
+        </button>
+        ${r.status === 'open' && r.hasCard ? `
+          <button type="button" class="btn" data-action="open-edit-card" ${d.loading || !d.card || state.busy ? 'disabled' : ''} title="Edit what this watch checks and does">
+            ${uiIcon('edit', 14)} Edit
+          </button>
+        ` : ''}
+        <span class="spacer"></span>
+        <button type="button" class="icon-btn ${state.switchOpen ? 'active' : ''}" data-action="toggle-switch-session" ${state.busy ? 'disabled' : ''} title="Move watch to another Orca session" aria-label="Switch session">
+          ${uiIcon('external', 15)}
+        </button>
+        ${r.status === 'open' ? `
+          <button type="button" class="icon-btn danger" data-action="ask-stop" ${state.busy ? 'disabled' : ''} title="Stop watching" aria-label="Stop watching">
+            ${uiIcon('stop', 15)}
+          </button>
+        ` : ''}
+        <button type="button" class="icon-btn" data-action="toggle-hide" title="${isHidden ? 'Show in list again' : 'Hide from list and status bar'}" aria-label="${isHidden ? 'Unhide' : 'Hide'}">
+          ${uiIcon(isHidden ? 'eye' : 'eye-off', 15)}
+        </button>
+      </div>
+
+      ${(() => {
+        const sk = Array.isArray(r.sessionIds) && r.sessionIds.length ? r.sessionIds[0] : ''
+        if (!sk) return ''
+        const siblings = state.board.rows.filter(x => x.id !== r.id && Array.isArray(x.sessionIds) && x.sessionIds[0] === sk)
+        if (!siblings.length) return ''
+        return `
+          <div class="sibling-links text-xs">
+            <span class="muted">${uiIcon('agent', 12)} Also in this session:</span>
+            ${siblings.map(x => `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 7px;border:1px solid var(--w-border);" data-open-id="${esc(x.id)}">${esc(displayOf(x).title)}</button>`).join('')}
+          </div>
+        `
+      })()}
+
+      ${state.switchOpen ? `
+        <div class="card-box stack">
+          <div class="row-between">
+            <strong class="text-xs">Move watch to another session or bot</strong>
+            <button type="button" class="icon-btn" style="width:22px;height:22px;" data-action="toggle-switch-session" aria-label="Close">${uiIcon('x', 13)}</button>
+          </div>
+          <div class="search-wrap">
+            <span class="search-icon">${uiIcon('search', 13)}</span>
+            <input class="input" type="search" id="switch-search" placeholder="Search bots, sessions, or paste Orca Tab ID…" value="${esc(state.switchQuery)}" />
+          </div>
+          ${state.switchLoading
+            ? `<div class="muted text-xs">Loading Orca sessions &amp; bots…</div>`
+            : (() => {
+                const rawQ = state.switchQuery.trim().toLowerCase()
+                const tabPart = rawQ.includes(':') ? rawQ.split(':')[0] : rawQ
+                const indexed = state.switchTargets.map((t, idx) => ({ t, idx }))
+                const matches = rawQ
+                  ? indexed.filter(({ t }) =>
+                      [t.label, t.detail, t.agent, t.tabId || '', t.terminalId || '', t.sessionId || '', t.workspaceId || '']
+                        .some(v => String(v).toLowerCase().includes(rawQ) || (tabPart && String(v).toLowerCase().includes(tabPart))))
+                  : indexed
+                if (!matches.length) return `<div class="muted text-xs">${rawQ ? 'No session or bot matches that search / Tab ID.' : 'No open or recent Orca sessions found.'}</div>`
+                const renderItem = ({ t, idx }) => `
+                  <button type="button" class="watch-row" style="padding:6px 8px;border:1px solid ${t.isCurrent ? 'var(--w-accent)' : 'var(--w-border)'};background:${t.isCurrent ? 'var(--w-accent-soft)' : 'var(--w-bg)'};" data-reassign-idx="${idx}" ${state.busy ? 'disabled' : ''}>
+                    <span class="watch-row-text">
+                      <div class="row" style="gap:5px;">
+                        <span class="watch-row-title" style="font-size:12.5px;">${t.isCurrent ? 'Move to current session' : esc(t.label)}</span>
+                        ${t.isBot ? `<span class="badge badge-accent" style="height:17px;font-size:10.5px;padding:0 5px;">Bot</span>` : ''}
+                      </div>
+                      <div class="watch-row-sub" style="font-size:11.5px;">${esc(t.isCurrent ? `${t.label} · ${t.detail.replace(/^Current session\s*·\s*/, '')}` : t.detail)}</div>
+                    </span>
+                    <span class="muted">${uiIcon('chevron-right', 13)}</span>
+                  </button>
+                `
+                return `<div class="stack-sm" style="max-height:240px;overflow-y:auto;">${matches.slice(0, 24).map(renderItem).join('')}</div>`
+              })()
+          }
+        </div>
+      ` : ''}
+
+      ${state.confirmStop ? `
+        <div class="callout danger stack">
+          <div class="callout-title">Stop this watch?</div>
+          <div class="text-xs">It stops checking and cannot be restarted from here.</div>
+          <div class="row">
+            <button type="button" class="btn btn-danger-solid" data-action="confirm-stop" ${state.busy ? 'disabled' : ''}>Yes, stop it</button>
+            <button type="button" class="btn btn-ghost" data-action="cancel-stop">Keep watching</button>
+          </div>
+        </div>
+      ` : ''}
+
+      ${state.note ? `<div class="toast ${state.note.tone}">${esc(state.note.text)}</div>` : ''}
+      ${r.status === 'open' && r.fails >= 6 ? `<div class="callout danger"><div class="callout-title">Cannot read the tool</div><div>${esc(r.lastError || 'The last checks failed.')}</div></div>` : ''}
+      ${stuck ? `<div class="callout warning">${esc(stuck)}</div>` : ''}
+      ${state.problems.length ? `
+        <div class="callout warning stack-sm">
+          <div class="callout-title">Card problems</div>
+          ${state.problems.map(p => `<div class="text-xs">• ${esc(p)}</div>`).join('')}
+        </div>
+      ` : ''}
+
+      ${state.editOpen ? `
+        <div class="card-box stack">
+          <div class="row-between">
+            <div class="segmented" role="tablist">
+              <button type="button" class="${state.editMode === 'guided' ? 'active' : ''}" data-edit-mode="guided">Guided</button>
+              <button type="button" class="${state.editMode === 'raw' ? 'active' : ''}" data-edit-mode="raw">Raw markdown</button>
+            </div>
+            <button type="button" class="btn btn-ghost" data-action="revise-agent" ${!r.workspaceId || state.busy ? 'disabled' : ''} title="Start an agent in this workspace to revise the card with you">
+              ${uiIcon('agent', 14)} Revise with agent
+            </button>
+          </div>
+
+          ${state.editMode === 'guided'
+            ? state.guidedFields.map((f, idx) => `
+              <div>
+                <label class="field-label" for="guided-${idx}">${esc(f.heading)}</label>
+                <textarea class="textarea" id="guided-${idx}" data-guided-idx="${idx}" rows="3">${esc(f.value)}</textarea>
+              </div>
+            `).join('')
+            : `<textarea class="textarea mono" id="raw-card-input" rows="14">${esc(state.rawDraft)}</textarea>`
+          }
+
+          <div class="row">
+            <button type="button" class="btn btn-primary" data-action="save-card" ${state.busy ? 'disabled' : ''}>${uiIcon('check', 14)} Save card</button>
+            <button type="button" class="btn btn-ghost" data-action="cancel-edit-card">Cancel</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="divider"></div>
+
+      ${s.changed ? `<div><div class="section-heading">What changed</div><div>${esc(s.changed)}</div></div>` : ''}
+      ${s.waiting ? `<div><div class="section-heading">Waiting for</div><div>${esc(s.waiting)}</div></div>` : ''}
+      ${s.onFire && s.onFire.length ? `
+        <div>
+          <div class="section-heading">When it fires</div>
+          <ul class="bullet-list">
+            ${s.onFire.map(x => `<li><span class="bullet-arrow">→</span><span>${esc(x)}</span></li>`).join('')}
+          </ul>
+        </div>
+      ` : ''}
+      ${!r.summary ? `<div class="muted text-xs">Shortened automatically; a clearer summary is on its way.</div>` : ''}
+
+      <div class="stack">
+        <details class="drawer">
+          <summary><span>Full details</span>${uiIcon('chevron-down', 14)}</summary>
+          <div class="drawer-body">
+            <div class="kv-grid">
+              ${kvRows.map(([k, v]) => `<div class="kv-label">${esc(k)}</div><div class="kv-val">${esc(v)}</div>`).join('')}
+            </div>
+          </div>
+        </details>
+
+        ${r.hasPickup ? `
+          <details class="drawer">
+            <summary><span>Write-up</span>${uiIcon('chevron-down', 14)}</summary>
+            <div class="drawer-body">
+              <div class="md-body">${d.loading ? 'Loading…' : d.pickup ? renderMarkdown(d.pickup) : '<p class="muted">The write-up file is gone.</p>'}</div>
+            </div>
+          </details>
+        ` : ''}
+
+        ${r.hasCard ? `
+          <details class="drawer">
+            <summary><span>Card</span>${uiIcon('chevron-down', 14)}</summary>
+            <div class="drawer-body stack">
+              ${r.status === 'open' ? `
+                <div class="row">
+                  <button type="button" class="btn" data-action="open-edit-card" ${!d.card ? 'disabled' : ''}>${uiIcon('edit', 14)} Edit card</button>
+                  <button type="button" class="btn btn-ghost" data-action="revise-agent" ${!r.workspaceId || state.busy ? 'disabled' : ''}>${uiIcon('agent', 14)} Revise with agent</button>
+                </div>
+              ` : ''}
+              <div class="md-body">${d.loading ? 'Loading…' : d.card ? renderMarkdown(d.card) : '<p class="muted">The card file is gone.</p>'}</div>
+            </div>
+          </details>
+        ` : ''}
+      </div>
+    `
+  }
+
+  function renderIconPicker(toolKey, toolName) {
+    const lib = ICONS()
+    const pool = lib.ICON_POOL || []
+    const q = state.iconPickerQuery.trim().toLowerCase()
+    const overrides = (state.settings && state.settings.iconOverrides) || {}
+    const currentId = overrides[toolKey.toLowerCase()] || overrides[toolKey.replace(/^mcp:/i, '').toLowerCase()] || lib.defaultIconForTool(toolKey.replace(/^mcp:/i, ''), toolName)
+    const filtered = q
+      ? pool.filter(it => it.id.includes(q) || it.label.toLowerCase().includes(q) || (it.keywords || []).some(k => k.toLowerCase().includes(q)))
+      : pool
+
+    return `
+      <div class="icon-picker stack-sm">
+        <div class="row-between">
+          <span class="text-xs" style="font-weight:600;">Choose icon for ${esc(toolName)}</span>
+          <div class="row">
+            <button type="button" class="btn btn-ghost text-xs" style="height:22px;padding:0 6px;" data-pick-icon="" data-pick-tool="${esc(toolKey)}">Reset</button>
+            <button type="button" class="icon-btn" style="width:22px;height:22px;" data-action="close-icon-picker" aria-label="Close icon picker">${uiIcon('x', 13)}</button>
+          </div>
+        </div>
+        <input class="input" type="search" id="icon-search-input" placeholder="Search icons (mail, chat, github, sheet…)" value="${esc(state.iconPickerQuery)}" />
+        <div class="icon-grid">
+          ${filtered.map(it => `
+            <button type="button" class="icon-choice ${it.id === currentId ? 'selected' : ''}" data-pick-tool="${esc(toolKey)}" data-pick-icon="${esc(it.id)}" title="${esc(it.label)} (${esc(it.category)})" aria-label="${esc(it.label)}">
+              ${lib.renderIcon(it.id, { size: 16 })}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `
+  }
+
+  function renderToolRow(t) {
+    const statusMap = {
+      ready: { cls: 'badge-success', text: 'Ready' },
+      'local-mcp': { cls: 'badge-accent', text: 'Local MCP' },
+      'needs-setup': { cls: 'badge-warning', text: 'Needs setup' },
+      'online-only': { cls: 'badge-muted', text: 'Online' },
+    }
+    const st = statusMap[t.status] || statusMap['online-only']
+    const pickerOpen = state.iconPickerTool === t.id
+    const expanded = state.expandedTool === t.id
+
+    return `
+      <div class="tool-item ${expanded ? 'expanded' : ''}" title="${esc(t.description || t.statusNote || '')}">
+        <div class="tool-main">
+          <input type="checkbox" class="tool-checkbox" data-tool-toggle="${esc(t.id)}" ${t.enabled ? 'checked' : ''} aria-label="Watch ${esc(t.name)}" />
+          <button type="button" class="tool-icon-pick-btn" data-open-icon-picker="${esc(t.id)}" title="Click to change icon">
+            ${toolIconSvg(t.id, t.name, 16)}
+          </button>
+          <button type="button" class="tool-info tool-expand-btn" data-expand-tool="${esc(t.id)}" aria-expanded="${expanded ? 'true' : 'false'}" title="Click for details and setup">
+            <div class="row-between">
+              <span class="tool-name">${esc(t.name)}</span>
+              <span class="row" style="gap:5px;">
+                <span class="badge ${st.cls}" style="height:19px;font-size:11px;">${esc(st.text)}</span>
+                <span class="tool-chevron ${expanded ? 'open' : ''}">${uiIcon('chevron-right', 13)}</span>
+              </span>
+            </div>
+            <div class="tool-note">${esc(t.statusNote)}</div>
+          </button>
+        </div>
+        ${expanded ? `
+          <div class="tool-drawer">
+            ${t.description ? `<div class="tool-drawer-desc">${esc(t.description)}</div>` : ''}
+            ${t.setupHint ? `<div class="tool-drawer-hint"><strong>Setup:</strong> ${esc(t.setupHint)}</div>` : ''}
+            <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;">
+              ${t.keyName ? `
+                <button type="button" class="btn btn-sm ${t.hasKey ? '' : 'btn-primary'}" data-setup-key="${esc(t.keyName)}" ${state.busy ? 'disabled' : ''}>
+                  ${t.hasKey ? 'Update API key' : 'Save API key'}
+                </button>
+              ` : ''}
+              ${t.id !== 'command' ? `
+                <button type="button" class="btn btn-sm" data-setup-agent-id="${esc(t.id)}" data-setup-agent-name="${esc(t.name)}" ${state.busy ? 'disabled' : ''}>
+                  ${uiIcon('agent', 13)} Guided setup
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        ` : ''}
+        ${Array.isArray(t.children) && t.children.length ? `
+          <div class="tool-children">
+            ${t.children.map(c => `
+              <label class="sub-item" style="cursor:pointer;">
+                <input type="checkbox" class="tool-checkbox" data-sub-parent="${esc(t.id)}" data-sub-id="${esc(c.id)}" ${c.enabled ? 'checked' : ''} />
+                <span>${esc(c.label)}</span>
+                ${c.detail ? `<span class="muted">· ${esc(c.detail)}</span>` : ''}
+              </label>
+            `).join('')}
+          </div>
+        ` : ''}
+        ${pickerOpen ? renderIconPicker(t.id, t.name) : ''}
+      </div>
+    `
+  }
+
+  function renderSwatches(swatches) {
+    return `<span class="swatch-group">${(swatches || []).map(s => `<span class="swatch-dot ${s.cls}" title="${esc(s.title)}"></span>`).join('')}</span>`
+  }
+
+  function renderToneDropdown(currentValue) {
+    const cur = STATUS_BAR_TONES.find(t => t.value === currentValue) || STATUS_BAR_TONES[0]
+    return `
+      <div class="swatch-dropdown ${state.toneMenuOpen ? 'open' : ''}">
+        <button type="button" class="swatch-trigger" data-action="toggle-tone-menu" aria-haspopup="listbox" aria-expanded="${state.toneMenuOpen ? 'true' : 'false'}">
+          <span class="row" style="gap:8px;min-width:0;">
+            ${renderSwatches(cur.swatches)}
+            <span class="swatch-label">${esc(cur.label)}</span>
+          </span>
+          <span class="swatch-caret">${uiIcon('chevron-down', 13)}</span>
+        </button>
+        ${state.toneMenuOpen ? `
+          <div class="swatch-menu" role="listbox">
+            ${STATUS_BAR_TONES.map(opt => `
+              <button type="button" class="swatch-option ${opt.value === currentValue ? 'selected' : ''}" role="option" aria-selected="${opt.value === currentValue ? 'true' : 'false'}" data-pick-tone="${esc(opt.value)}">
+                ${renderSwatches(opt.swatches)}
+                <span class="swatch-label">${esc(opt.label)}</span>
+                ${opt.value === currentValue ? `<span class="swatch-check">${uiIcon('check', 13)}</span>` : ''}
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `
+  }
+
+  function renderSettingsView() {
+    const st = state.settings
+    if (state.settingsLoading && !st) {
+      return `
+        <div class="row-between">
+          <button type="button" class="btn btn-ghost" data-action="back-list" style="padding-left:4px;">${uiIcon('back', 14)} Back</button>
+          <span class="panel-title">Watch Settings</span>
+          <span></span>
+        </div>
+        <div class="empty-state"><div class="text-xs">Scanning connected tools and MCP servers…</div></div>
+      `
+    }
+    if (!st) {
+      return `
+        <div class="row-between">
+          <button type="button" class="btn btn-ghost" data-action="back-list">${uiIcon('back', 14)} Back</button>
+        </div>
+        <div class="callout danger">Could not load settings.</div>
+      `
+    }
+
+    const builtins = st.tools.filter(t => t.kind === 'builtin')
+    const mcps = st.tools.filter(t => t.kind === 'mcp')
+
+    return `
+      <div class="row-between">
+        <button type="button" class="btn btn-ghost" data-action="back-list" style="padding-left:4px;">${uiIcon('back', 14)} Watches</button>
+        <h2 class="panel-title">Settings</h2>
+        <button type="button" class="icon-btn" data-action="rescan-tools" title="Rescan MCP servers" aria-label="Rescan MCP servers" ${state.settingsLoading ? 'disabled' : ''}>
+          ${uiIcon('refresh', 15)}
+        </button>
+      </div>
+
+      ${state.note ? `<div class="toast ${state.note.tone}">${esc(state.note.text)}</div>` : ''}
+      ${st.lastScanError ? `<div class="callout warning text-xs">${esc(st.lastScanError)}</div>` : ''}
+
+      ${st.daemon ? `
+        <div class="card-box stack">
+          <div class="row-between">
+            <div style="min-width:0;">
+              <div class="row" style="gap:6px;">
+                <strong style="font-size:12.5px;">Background watcher</strong>
+                <span class="badge ${st.daemon.running ? 'badge-success' : 'badge-warning'}" style="height:19px;font-size:11px;">${st.daemon.running ? 'Running' : st.daemon.installed ? 'Stopped' : 'Not installed'}</span>
+              </div>
+              <div class="muted text-xs" style="margin-top:2px;">${esc(st.daemon.summary)}</div>
+            </div>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm ${st.daemon.running ? '' : 'btn-primary'}" data-action="install-daemon" ${state.busy ? 'disabled' : ''}>
+              ${st.daemon.running ? 'Reinstall / restart' : 'Install & start watcher'}
+            </button>
+            <button type="button" class="btn btn-sm" data-action="check-sources" ${state.busy ? 'disabled' : ''}>
+              Test all sources
+            </button>
+          </div>
+          ${state.sourceReport ? `<pre class="text-xs" style="margin:0;white-space:pre-wrap;word-break:break-word;background:var(--w-bg);padding:7px;border-radius:6px;border:1px solid var(--w-border);max-height:140px;overflow:auto;">${esc(state.sourceReport)}</pre>` : ''}
+        </div>
+      ` : ''}
+
+      <div class="stack">
+        <div class="row-between" style="align-items:flex-start;">
+          <div>
+            <div class="section-heading">Built-in direct APIs (agent-agnostic)</div>
+            <div class="muted text-xs">Direct Keychain / OAuth pollers — no AI tokens spent while checking. Click any row for setup.</div>
+          </div>
+          ${(() => {
+            const allChecked = st.tools.length > 0 && st.tools.every(t => t.enabled && (!Array.isArray(t.children) || t.children.every(c => c.enabled)))
+            return `<button type="button" class="btn btn-sm btn-ghost" data-action="${allChecked ? 'clear-all-tools' : 'select-all-tools'}" style="flex-shrink:0;">${allChecked ? 'Clear all' : 'Select all'}</button>`
+          })()}
+        </div>
+        <div class="stack-sm">
+          ${builtins.map(renderToolRow).join('')}
+        </div>
+        ${mcps.length ? `
+          <div class="stack-sm" style="margin-top:4px;">
+            <div class="section-heading">Connected in Orca (MCP &amp; aggregators)</div>
+            ${mcps.map(renderToolRow).join('')}
+          </div>
+        ` : `<div class="muted text-xs">No extra MCP servers detected in Orca.</div>`}
+        <div style="margin-top:4px;">
+          <button type="button" class="btn btn-sm" data-action="toggle-add-tool" aria-expanded="${state.showAddTool ? 'true' : 'false'}">
+            ${state.showAddTool ? 'Hide add tool & API key' : `${uiIcon('plus', 13)} Add tool or API key`}
+          </button>
+          ${state.showAddTool ? `
+            <div class="add-tool-box">
+              <div class="text-xs" style="line-height:1.45;">
+                <strong>Any tool with an API key (recommended):</strong> Save a key in macOS Keychain for any service — whether it is listed above or a separate tool you want agents to watch.
+              </div>
+              <div>
+                <label class="field-label" for="add-key-preset">Service</label>
+                <select class="select" id="add-key-preset">
+                  <option value="custom" ${state.addKeyPreset === 'custom' ? 'selected' : ''}>Other / custom tool…</option>
+                  <option value="COMPOSIO_CONSUMER_KEY" ${state.addKeyPreset === 'COMPOSIO_CONSUMER_KEY' ? 'selected' : ''}>Composio</option>
+                  <option value="CLICKUP_API_TOKEN" ${state.addKeyPreset === 'CLICKUP_API_TOKEN' ? 'selected' : ''}>ClickUp</option>
+                  <option value="QUO_API_KEY" ${state.addKeyPreset === 'QUO_API_KEY' ? 'selected' : ''}>Quo (OpenPhone)</option>
+                  <option value="CUBBY_READONLY_API_KEY" ${state.addKeyPreset === 'CUBBY_READONLY_API_KEY' ? 'selected' : ''}>Cubby (read-only)</option>
+                </select>
+              </div>
+              ${state.addKeyPreset === 'custom' ? `
+                <div class="key-form-grid">
+                  <div>
+                    <label class="field-label" for="custom-tool-name">Tool name</label>
+                    <input class="input" id="custom-tool-name" placeholder="e.g. Linear, Stripe" value="${esc(state.customToolName)}" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="custom-key-name">Keychain key name</label>
+                    <input class="input" id="custom-key-name" placeholder="LINEAR_API_KEY" value="${esc(state.customKeyName)}" />
+                  </div>
+                </div>
+              ` : ''}
+              <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:2px;">
+                <button type="button" class="btn btn-sm btn-primary" data-action="save-any-key" ${state.busy ? 'disabled' : ''}>
+                  Save API key in Keychain
+                </button>
+                <button type="button" class="btn btn-sm" data-setup-agent-id="add-new" data-setup-agent-name="new watch source" ${state.busy ? 'disabled' : ''}>
+                  ${uiIcon('agent', 13)} Guided setup with agent
+                </button>
+              </div>
+              <div class="text-xs muted" style="line-height:1.45;">
+                <strong>Local MCP server:</strong> Add in Orca Settings → MCP, then press refresh above. <strong>CLI or script:</strong> Check <strong>CLI / Script</strong> above — no API key needed.
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="stack">
+        <div>
+          <div class="section-heading">Summary models</div>
+          <div class="muted text-xs">Lists all models connected in your Orca (frontier models first). Backup runs automatically if the primary fails or hits a usage limit.</div>
+        </div>
+
+        <div>
+          <label class="field-label" for="set-summarizer">Primary summary model</label>
+          <select class="select" id="set-summarizer">
+            ${renderModelSelectOptions(st.availableModels, st.summarizer, false)}
+          </select>
+        </div>
+        ${st.summarizer === 'custom' ? `
+          <div>
+            <label class="field-label" for="set-summarizer-cmd">Primary custom command (JSON array)</label>
+            <input class="input" id="set-summarizer-cmd" placeholder='["ollama","run","llama3.2"]' value="${esc(st.summarizerCommand)}" />
+          </div>
+        ` : ''}
+
+        <div>
+          <label class="field-label" for="set-backup">Backup summary model</label>
+          <select class="select" id="set-backup">
+            ${renderModelSelectOptions(st.availableModels, st.summarizerBackup, true)}
+          </select>
+        </div>
+        ${st.summarizerBackup === 'custom' ? `
+          <div>
+            <label class="field-label" for="set-backup-cmd">Backup custom command (JSON array)</label>
+            <input class="input" id="set-backup-cmd" placeholder='["ollama","run","llama3.2"]' value="${esc(st.summarizerBackupCommand)}" />
+          </div>
+        ` : ''}
+      </div>
+
+      ${st.engineConfig ? `
+        <div class="divider"></div>
+
+        <div class="stack">
+          <div>
+            <div class="section-heading">Alerts &amp; identity</div>
+            <div class="muted text-xs">Choose how Watches notifies you when something changes, and tell it which accounts are yours so your own messages never trigger a watch.</div>
+          </div>
+
+          <div class="row-between card-box" style="padding:8px 10px;">
+            <label class="row text-xs" style="cursor:pointer;">
+              <input type="checkbox" class="tool-checkbox" id="eng-macos-notify" ${st.engineConfig.macosNotify ? 'checked' : ''} />
+              <span><strong>macOS desktop notifications</strong> (zero-config default)</span>
+            </label>
+            <button type="button" class="btn btn-sm btn-ghost" data-test-alert="macos" ${state.busy ? 'disabled' : ''}>Test</button>
+          </div>
+
+          <details class="drawer">
+            <summary>
+              <span>Slack Bot alerts</span>
+              <span class="badge ${st.engineConfig.slackBotSaved ? 'badge-success' : 'badge-muted'}" style="height:19px;font-size:11px;">${st.engineConfig.slackBotSaved ? 'Token saved' : 'Optional'}</span>
+            </summary>
+            <div class="drawer-body stack">
+              <div class="muted text-xs">Send watch DMs and broken-watch alerts through your own Slack app.</div>
+              <div class="row" style="gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-primary" data-setup-key="ALERT_BOT_TOKEN" ${state.busy ? 'disabled' : ''}>${st.engineConfig.slackBotSaved ? 'Update Bot token' : 'Save Bot token'}</button>
+                <button type="button" class="btn btn-sm" data-setup-key="WATCH_SLACK_READ_TOKEN" ${state.busy ? 'disabled' : ''}>${st.engineConfig.slackReadSaved ? 'Update Reader token' : 'Save Reader token'}</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-test-alert="slack" ${state.busy ? 'disabled' : ''}>Test Slack</button>
+              </div>
+              <div class="key-form-grid">
+                <div>
+                  <label class="field-label" for="eng-slack-user">Your Slack User ID</label>
+                  <input class="input" id="eng-slack-user" placeholder="U01234567" value="${esc(st.engineConfig.slackDmUser)}" />
+                </div>
+                <div>
+                  <label class="field-label" for="eng-alerts-ch">Alerts Channel ID</label>
+                  <input class="input" id="eng-alerts-ch" placeholder="C01234567" value="${esc(st.engineConfig.alertsChannel)}" />
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <details class="drawer">
+            <summary>
+              <span>Phone / SMS / custom alert channel</span>
+              <span class="badge ${st.engineConfig.phoneCmd || st.engineConfig.notifyCmd ? 'badge-success' : 'badge-muted'}" style="height:19px;font-size:11px;">${st.engineConfig.phoneCmd || st.engineConfig.notifyCmd ? 'Configured' : 'Optional'}</span>
+            </summary>
+            <div class="drawer-body stack">
+              <div class="muted text-xs">Route alerts to Quo, iMessage, Pushover, Discord, or any script. Pass a JSON command array — the alert message is added as the last argument.</div>
+              <div>
+                <div class="row-between">
+                  <label class="field-label" for="eng-phone-cmd">Phone / messaging command</label>
+                  <button type="button" class="btn btn-sm btn-ghost" style="height:20px;padding:0 6px;" data-test-alert="phone" ${state.busy ? 'disabled' : ''}>Test</button>
+                </div>
+                <input class="input" id="eng-phone-cmd" placeholder='["/path/to/quo-or-imessage-script"]' value="${esc(st.engineConfig.phoneCmd)}" />
+              </div>
+              <div>
+                <div class="row-between">
+                  <label class="field-label" for="eng-notify-cmd">Custom alert command (replaces Slack)</label>
+                  <button type="button" class="btn btn-sm btn-ghost" style="height:20px;padding:0 6px;" data-test-alert="notify" ${state.busy ? 'disabled' : ''}>Test</button>
+                </div>
+                <input class="input" id="eng-notify-cmd" placeholder='["/path/to/webhook-script"]' value="${esc(st.engineConfig.notifyCmd)}" />
+              </div>
+            </div>
+          </details>
+
+          <details class="drawer">
+            <summary>
+              <span>Dead-man's-switch heartbeat (optional add-on)</span>
+              <span class="badge ${st.engineConfig.healthPingUrl ? 'badge-success' : 'badge-muted'}" style="height:19px;font-size:11px;">${st.engineConfig.healthPingUrl ? 'Active' : 'Optional'}</span>
+            </summary>
+            <div class="drawer-body stack">
+              <div class="muted text-xs">Optional: paste a Healthchecks.io (or similar) ping URL to be emailed if the 5-minute background watcher ever stops running.</div>
+              <div>
+                <label class="field-label" for="eng-health-url">Heartbeat ping URL</label>
+                <input class="input" id="eng-health-url" placeholder="https://hc-ping.com/..." value="${esc(st.engineConfig.healthPingUrl)}" />
+              </div>
+            </div>
+          </details>
+
+          <div class="key-form-grid">
+            <div>
+              <label class="field-label" for="eng-own-emails">My email addresses (comma-separated)</label>
+              <input class="input" id="eng-own-emails" placeholder="you@company.com" value="${esc(st.engineConfig.ownEmails)}" />
+            </div>
+            <div>
+              <label class="field-label" for="eng-default-google">Default Google sign-in</label>
+              <input class="input" id="eng-default-google" placeholder="you@company.com" value="${esc(st.engineConfig.defaultGoogle)}" />
+            </div>
+          </div>
+
+          <label class="row text-xs" style="cursor:pointer;">
+            <input type="checkbox" class="tool-checkbox" id="eng-orca-wake" ${st.engineConfig.orcaWake ? 'checked' : ''} />
+            <span>Auto-wake sleeping Orca sessions when a watch fires</span>
+          </label>
+
+          <div class="key-form-grid">
+            <div>
+              <label class="field-label" for="eng-pickup-model">Closed-session write-up model</label>
+              <select class="select" id="eng-pickup-model">
+                ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupModel, false)}
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="eng-pickup-backup">Write-up backup model</label>
+              <select class="select" id="eng-pickup-backup">
+                ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupBackupModel, true)}
+              </select>
+            </div>
+          </div>
+
+          <div class="row">
+            <button type="button" class="btn btn-primary" data-action="save-engine" ${state.busy === 'save-engine' ? 'disabled' : ''}>
+              ${uiIcon('check', 14)} Save alerts &amp; engine settings
+            </button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="divider"></div>
+
+      <div class="stack">
+        <div>
+          <div class="section-heading">Status bar</div>
+          <div class="muted text-xs">Customize the bottom-right Watches indicator. Unread "new" counts clear when you open the Changed tab.</div>
+        </div>
+        <div>
+          <label class="field-label">Color style</label>
+          ${renderToneDropdown(st.statusBarTone)}
+        </div>
+        <div>
+          <label class="field-label" for="set-sb-format">Display format</label>
+          <select class="select" id="set-sb-format">
+            ${STATUS_BAR_FORMATS.map(m => `<option value="${m.value}" ${st.statusBarFormat === m.value ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="stack">
+        <div class="section-heading">Preferences</div>
+        ${(() => {
+          const pairs = parseAbbrPairs(st.abbreviations)
+          const preview = pairs.slice(0, 3)
+          return `
+            <div class="abbr-preview-row">
+              <div style="min-width:0;flex:1;">
+                <div class="row" style="gap:6px;">
+                  <span style="font-size:12.5px;font-weight:500;">Abbreviations</span>
+                  <span class="badge badge-muted" style="height:19px;font-size:11px;">${pairs.length} ${pairs.length === 1 ? 'rule' : 'rules'}</span>
+                </div>
+                ${preview.length ? `
+                  <div class="abbr-chips">
+                    ${preview.map(p => `<span class="badge" style="height:19px;font-size:11px;">${esc(p.short)}</span>`).join('')}
+                    ${pairs.length > 3 ? `<span class="muted text-xs">+${pairs.length - 3} more</span>` : ''}
+                  </div>
+                ` : `<div class="muted text-xs">None configured yet</div>`}
+              </div>
+              <button type="button" class="btn btn-sm" data-action="open-abbr-modal">Manage…</button>
+            </div>
+          `
+        })()}
+        <div>
+          <label class="field-label" for="set-agent">Default agent for "Revise with agent"</label>
+          <select class="select" id="set-agent">
+            ${REVISE_AGENTS.map(a => `<option value="${a}" ${st.reviseAgent === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-primary" data-action="save-settings" ${state.busy === 'saveSettings' ? 'disabled' : ''}>
+            ${uiIcon('check', 14)} Save settings
+          </button>
+        </div>
+      </div>
+      ${renderAbbrModal()}
+    `
+  }
+
+  function render() {
+    if (!root) return
+    const activeEl = document.activeElement
+    const activeId = activeEl && activeEl.id ? activeEl.id : ''
+    const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null
+
+    if (state.view === 'settings') {
+      root.innerHTML = renderSettingsView()
+    } else if (state.view === 'detail') {
+      const r = state.board.rows.find(x => x.id === state.selectedId)
+      root.innerHTML = r ? renderDetailView(r) : renderListView()
+    } else {
+      root.innerHTML = renderListView()
+    }
+
+    if (activeId) {
+      const nextEl = document.getElementById(activeId)
+      if (nextEl && typeof nextEl.focus === 'function') {
+        nextEl.focus()
+        if (selStart != null && typeof nextEl.setSelectionRange === 'function') {
+          try { nextEl.setSelectionRange(selStart, selStart) } catch { /* ignore */ }
+        }
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------- events
+
+  root.addEventListener('click', e => {
+    const target = e.target.closest('button')
+    if (!target) return
+
+    const openId = target.getAttribute('data-open-id')
+    if (openId) { void openDetail(openId); return }
+
+    const openSessId = target.getAttribute('data-open-session-id')
+    if (openSessId) { void runAction('open', openSessId); return }
+
+    const tab = target.getAttribute('data-tab')
+    if (tab) {
+      state.tab = tab
+      if (tab === 'changed' && window.orca && window.orca.plugin) {
+        void window.orca.plugin.request('watches.markSeen', {}).catch(() => undefined)
+      }
+      render()
+      return
+    }
+
+    const editMode = target.getAttribute('data-edit-mode')
+    if (editMode) { switchEditMode(editMode); return }
+
+    const pickerTool = target.getAttribute('data-open-icon-picker')
+    if (pickerTool) {
+      state.iconPickerTool = state.iconPickerTool === pickerTool ? '' : pickerTool
+      state.iconPickerQuery = ''
+      render()
+      return
+    }
+
+    const pickTool = target.getAttribute('data-pick-tool')
+    if (pickTool != null && target.hasAttribute('data-pick-icon')) {
+      void pickIcon(pickTool, target.getAttribute('data-pick-icon') || '')
+      return
+    }
+
+    const expandTool = target.getAttribute('data-expand-tool')
+    if (expandTool) {
+      state.expandedTool = state.expandedTool === expandTool ? '' : expandTool
+      render()
+      return
+    }
+
+    const reassignIdx = target.getAttribute('data-reassign-idx')
+    if (reassignIdx != null) {
+      void applyReassign(Number(reassignIdx))
+      return
+    }
+
+    const testAlertChan = target.getAttribute('data-test-alert')
+    if (testAlertChan) {
+      void sendTestAlert(testAlertChan)
+      return
+    }
+
+    const setupKeyName = target.getAttribute('data-setup-key')
+    if (setupKeyName) {
+      void setupToolKey(setupKeyName)
+      return
+    }
+
+    const setupAgentId = target.getAttribute('data-setup-agent-id')
+    if (setupAgentId) {
+      void launchSetupAgent(setupAgentId, target.getAttribute('data-setup-agent-name') || setupAgentId)
+      return
+    }
+
+    const editAbbr = target.getAttribute('data-edit-abbr')
+    if (editAbbr != null && state.settings) {
+      const idx = Number(editAbbr)
+      const pairs = parseAbbrPairs(state.settings.abbreviations)
+      if (pairs[idx]) {
+        state.abbrEditIdx = idx
+        state.abbrEditLong = pairs[idx].long
+        state.abbrEditShort = pairs[idx].short
+        render()
+      }
+      return
+    }
+
+    const delAbbr = target.getAttribute('data-delete-abbr')
+    if (delAbbr != null && state.settings) {
+      const idx = Number(delAbbr)
+      const pairs = parseAbbrPairs(state.settings.abbreviations).filter((_, i) => i !== idx)
+      state.abbrEditIdx = -1
+      void saveAbbrPairs(pairs, 'Abbreviation removed.')
+      return
+    }
+
+    const pickTone = target.getAttribute('data-pick-tone')
+    if (pickTone && state.settings) {
+      state.settings.statusBarTone = pickTone
+      state.settingsDirty = true
+      state.toneMenuOpen = false
+      render()
+      return
+    }
+
+    const action = target.getAttribute('data-action')
+    if (!action) {
+      if (state.toneMenuOpen) { state.toneMenuOpen = false; render() }
+      return
+    }
+    const id = state.selectedId
+
+    switch (action) {
+      case 'toggle-filters': state.showFilters = !state.showFilters; render(); break
+      case 'toggle-add-tool': state.showAddTool = !state.showAddTool; render(); break
+      case 'select-all-tools':
+        if (state.settings) {
+          for (const t of state.settings.tools) {
+            t.enabled = true
+            if (Array.isArray(t.children)) for (const c of t.children) c.enabled = true
+          }
+          void persistToolsFromSettings()
+        }
+        break
+      case 'clear-all-tools':
+        if (state.settings) {
+          for (const t of state.settings.tools) {
+            t.enabled = false
+            if (Array.isArray(t.children)) for (const c of t.children) c.enabled = false
+          }
+          void persistToolsFromSettings()
+        }
+        break
+      case 'save-any-key': void saveAnyApiKey(); break
+      case 'install-daemon': void runInstallDaemon(); break
+      case 'check-sources': void runCheckSources(); break
+      case 'save-engine': void saveEngineSettings(); break
+      case 'open-abbr-modal':
+        state.abbrModalOpen = true
+        state.abbrSearch = ''
+        state.abbrEditIdx = -1
+        state.abbrImportOpen = false
+        render()
+        break
+      case 'close-abbr-modal':
+        state.abbrModalOpen = false
+        state.abbrEditIdx = -1
+        state.abbrImportOpen = false
+        render()
+        break
+      case 'toggle-abbr-import':
+        state.abbrImportOpen = !state.abbrImportOpen
+        render()
+        break
+      case 'export-abbr-csv':
+        exportAbbrCsv()
+        break
+      case 'add-abbr': {
+        if (!state.settings) break
+        const long = state.abbrNewLong.trim()
+        const short = state.abbrNewShort.trim()
+        if (!long || !short) {
+          state.note = { tone: 'danger', text: 'Enter both a full phrase and a short form.' }
+          render()
+          break
+        }
+        const pairs = parseAbbrPairs(state.settings.abbreviations)
+        const existingIdx = pairs.findIndex(p => p.long.toLowerCase() === long.toLowerCase())
+        if (existingIdx >= 0) pairs[existingIdx] = { long, short }
+        else pairs.push({ long, short })
+        state.abbrNewLong = ''
+        state.abbrNewShort = ''
+        void saveAbbrPairs(pairs, `Added "${long}" → "${short}".`)
+        break
+      }
+      case 'save-edit-abbr': {
+        if (!state.settings || state.abbrEditIdx < 0) break
+        const long = state.abbrEditLong.trim()
+        const short = state.abbrEditShort.trim()
+        if (!long || !short) break
+        const pairs = parseAbbrPairs(state.settings.abbreviations)
+        if (pairs[state.abbrEditIdx]) {
+          pairs[state.abbrEditIdx] = { long, short }
+          state.abbrEditIdx = -1
+          void saveAbbrPairs(pairs, 'Abbreviation updated.')
+        }
+        break
+      }
+      case 'cancel-edit-abbr':
+        state.abbrEditIdx = -1
+        render()
+        break
+      case 'apply-abbr-csv': {
+        if (!state.settings) break
+        const imported = parseCsvAbbr(state.abbrCsvDraft)
+        if (!imported.length) {
+          state.note = { tone: 'danger', text: 'No valid rows found. Use "Full phrase,Short" (one per line).' }
+          render()
+          break
+        }
+        const pairs = parseAbbrPairs(state.settings.abbreviations)
+        let added = 0
+        for (const item of imported) {
+          const i = pairs.findIndex(p => p.long.toLowerCase() === item.long.toLowerCase())
+          if (i >= 0) pairs[i] = item
+          else { pairs.push(item); added++ }
+        }
+        state.abbrCsvDraft = ''
+        state.abbrImportOpen = false
+        void saveAbbrPairs(pairs, `Imported ${imported.length} rule${imported.length === 1 ? '' : 's'} (${added} new).`)
+        break
+      }
+      case 'toggle-tone-menu': state.toneMenuOpen = !state.toneMenuOpen; render(); break
+      case 'refresh': void reloadBoard(); break
+      case 'open-settings': void openSettings(false); break
+      case 'rescan-tools': void openSettings(true); break
+      case 'close-icon-picker': state.iconPickerTool = ''; render(); break
+      case 'back-list':
+        state.view = 'list'
+        state.selectedId = ''
+        state.editOpen = false
+        state.nameDraft = null
+        state.confirmStop = false
+        state.note = null
+        render()
+        break
+      case 'start-rename': {
+        const r = state.board.rows.find(x => x.id === id)
+        if (r) { state.nameDraft = displayOf(r).title; render() }
+        break
+      }
+      case 'cancel-name': state.nameDraft = null; render(); break
+      case 'save-name': void saveName(id, state.nameDraft || ''); break
+      case 'reset-name': void saveName(id, ''); break
+      case 'open-session': void runAction('open', id); break
+      case 'toggle-switch-session': void openSwitchSession(); break
+      case 'open-edit-card': startEditCard(); break
+      case 'cancel-edit-card': state.editOpen = false; render(); break
+      case 'save-card': void saveCard(id); break
+      case 'revise-agent': void runAction('revise', id); break
+      case 'ask-stop': state.confirmStop = true; render(); break
+      case 'cancel-stop': state.confirmStop = false; render(); break
+      case 'confirm-stop': void runAction('stop', id); break
+      case 'toggle-hide': void toggleHidden(id); break
+      case 'save-settings': void saveModelAndPrefs(); break
+    }
+  })
+
+  root.addEventListener('input', e => {
+    const el = e.target
+    if (el.id === 'search-input') { state.query = el.value; render(); return }
+    if (el.id === 'rename-input') { state.nameDraft = el.value; return }
+    if (el.id === 'raw-card-input') { state.rawDraft = el.value; return }
+    if (el.id === 'icon-search-input') { state.iconPickerQuery = el.value; render(); return }
+    if (el.id === 'custom-tool-name') {
+      state.customToolName = el.value
+      if (!state.customKeyTouched) {
+        state.customKeyName = suggestKeyName(el.value)
+        const keyInput = document.getElementById('custom-key-name')
+        if (keyInput) keyInput.value = state.customKeyName
+      }
+      return
+    }
+    if (el.id === 'custom-key-name') { state.customKeyName = el.value; state.customKeyTouched = true; return }
+    if (el.id === 'abbr-search') { state.abbrSearch = el.value; render(); return }
+    if (el.id === 'switch-search') { state.switchQuery = el.value; render(); return }
+    if (el.id === 'abbr-new-long') { state.abbrNewLong = el.value; return }
+    if (el.id === 'abbr-new-short') { state.abbrNewShort = el.value; return }
+    if (el.id === 'abbr-edit-long') { state.abbrEditLong = el.value; return }
+    if (el.id === 'abbr-edit-short') { state.abbrEditShort = el.value; return }
+    if (el.id === 'abbr-csv-paste') { state.abbrCsvDraft = el.value; return }
+    if (el.hasAttribute('data-guided-idx')) {
+      const idx = Number(el.getAttribute('data-guided-idx'))
+      if (state.guidedFields[idx]) state.guidedFields[idx].value = el.value
+      return
+    }
+    if (state.settings) {
+      if (el.id === 'set-summarizer-cmd') { state.settings.summarizerCommand = el.value; state.settingsDirty = true }
+      if (el.id === 'set-backup-cmd') { state.settings.summarizerBackupCommand = el.value; state.settingsDirty = true }
+      if (el.id === 'set-abbr') { state.settings.abbreviations = el.value; state.settingsDirty = true }
+      if (state.settings.engineConfig) {
+        if (el.id === 'eng-slack-user') state.settings.engineConfig.slackDmUser = el.value
+        if (el.id === 'eng-alerts-ch') state.settings.engineConfig.alertsChannel = el.value
+        if (el.id === 'eng-phone-cmd') state.settings.engineConfig.phoneCmd = el.value
+        if (el.id === 'eng-notify-cmd') state.settings.engineConfig.notifyCmd = el.value
+        if (el.id === 'eng-health-url') state.settings.engineConfig.healthPingUrl = el.value
+        if (el.id === 'eng-own-emails') state.settings.engineConfig.ownEmails = el.value
+        if (el.id === 'eng-default-google') state.settings.engineConfig.defaultGoogle = el.value
+      }
+    }
+  })
+
+  root.addEventListener('change', e => {
+    const el = e.target
+    if (el.id === 'filter-sort') { state.sort = el.value; render(); return }
+    if (el.id === 'filter-repo') { state.repo = el.value; render(); return }
+    if (el.id === 'filter-source') { state.source = el.value; render(); return }
+    if (el.id === 'filter-hidden') { state.showHidden = el.checked; render(); return }
+    if (el.id === 'filter-group-repo') {
+      state.groupByRepo = el.checked
+      if (window.orca && window.orca.storage) void window.orca.storage.set('groupByRepo', state.groupByRepo).catch(() => undefined)
+      render()
+      return
+    }
+    if (el.id === 'add-key-preset') { state.addKeyPreset = el.value; render(); return }
+    if (el.id === 'abbr-csv-file' && el.files && el.files[0]) {
+      const reader = new FileReader()
+      reader.onload = () => {
+        state.abbrCsvDraft = String(reader.result || '')
+        render()
+      }
+      reader.readAsText(el.files[0])
+      return
+    }
+
+    if (el.hasAttribute('data-tool-toggle') && state.settings) {
+      const id = el.getAttribute('data-tool-toggle')
+      const t = state.settings.tools.find(x => x.id === id)
+      if (t) {
+        t.enabled = el.checked
+        void persistToolsFromSettings()
+      }
+      return
+    }
+
+    if (el.hasAttribute('data-sub-parent') && state.settings) {
+      const pid = el.getAttribute('data-sub-parent')
+      const sid = el.getAttribute('data-sub-id')
+      const t = state.settings.tools.find(x => x.id === pid)
+      const c = t && t.children && t.children.find(x => x.id === sid)
+      if (c) {
+        c.enabled = el.checked
+        void persistToolsFromSettings()
+      }
+      return
+    }
+
+    if (state.settings) {
+      if (el.id === 'set-summarizer') { state.settings.summarizer = el.value; state.settingsDirty = true; render() }
+      if (el.id === 'set-backup') { state.settings.summarizerBackup = el.value; state.settingsDirty = true; render() }
+      if (el.id === 'set-agent') { state.settings.reviseAgent = el.value; state.settingsDirty = true }
+      if (el.id === 'set-sb-tone') { state.settings.statusBarTone = el.value; state.settingsDirty = true }
+      if (el.id === 'set-sb-format') { state.settings.statusBarFormat = el.value; state.settingsDirty = true }
+      if (state.settings.engineConfig) {
+        if (el.id === 'eng-macos-notify') state.settings.engineConfig.macosNotify = el.checked
+        if (el.id === 'eng-orca-wake') state.settings.engineConfig.orcaWake = el.checked
+        if (el.id === 'eng-pickup-model') state.settings.engineConfig.pickupModel = el.value
+        if (el.id === 'eng-pickup-backup') state.settings.engineConfig.pickupBackupModel = el.value
+      }
+    }
+  })
+
+  root.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target && e.target.id === 'rename-input') {
+      e.preventDefault()
+      void saveName(state.selectedId, state.nameDraft || '')
+    }
+    if (e.key === 'Enter' && e.target && (e.target.id === 'abbr-new-long' || e.target.id === 'abbr-new-short')) {
+      e.preventDefault()
+      const btn = root.querySelector('[data-action="add-abbr"]')
+      if (btn) btn.click()
+    }
+    if (e.key === 'Escape' && state.abbrModalOpen) {
+      state.abbrModalOpen = false
+      state.abbrEditIdx = -1
+      render()
+    }
+  })
+
+  // --------------------------------------------------------------------------- bootstrap
+
+  async function init() {
+    if (window.orca && typeof window.orca.on === 'function') {
+      window.orca.on('theme', t => {
+        if (t && t.colorScheme === 'dark') {
+          document.documentElement.classList.add('dark')
+          document.documentElement.classList.remove('light')
+        } else if (t && t.colorScheme === 'light') {
+          document.documentElement.classList.add('light')
+          document.documentElement.classList.remove('dark')
+        }
+      })
+    }
+
+    if (window.orca && window.orca.storage) {
+      const h = await window.orca.storage.get('hidden').catch(() => [])
+      if (Array.isArray(h)) state.hidden = h.filter(x => typeof x === 'string')
+      const g = await window.orca.storage.get('groupByRepo').catch(() => false)
+      if (typeof g === 'boolean') state.groupByRepo = g
+    }
+
+    if (window.orca && window.orca.plugin) {
+      window.orca.plugin.on('watches.changed', takeBoard)
+      try {
+        takeBoard(await window.orca.plugin.request('watches.list', {}))
+      } catch {
+        takeBoard({
+          rows: [],
+          repos: [],
+          iconOverrides: {},
+          enabledTools: [],
+          readAt: Date.now(),
+          error: 'The Watches worker did not answer. Press refresh to try again.',
+        })
+      }
+    } else {
+      render()
+    }
+  }
+
+  void init()
+})()

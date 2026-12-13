@@ -1,0 +1,16 @@
+# Watches for Orca — Agent Instructions
+
+When the user asks to watch for a reply, status move, file change, or command output — or when your next step depends on someone else acting — use the Watches engine instead of polling in a loop.
+
+## Finding the watch script
+Check `~/.watch/bin/watch.py` first, then `~/.claude/watch/bin/watch.py` (or `$WATCH_HOME/bin/watch.py`).
+
+## Checking allowed tools
+Read `<WATCH_HOME>/config.json`:
+- `watch_allowed_tools` lists the sources the user opted into in Orca Settings → Watches. Respect their allowlist.
+- `watch_allowed_sub_items` lists enabled sub-accounts (such as Composio apps/inboxes).
+
+## Starting a watch
+1. Propose a concise watch card first (Waiting for, When it changes, Do without asking, Draft for review, Give up) and confirm with the user before starting.
+2. Start the watch with `/usr/bin/python3 "<watch.py>" start --source <source> ... --card "<card-file>" --label "<short label>"`.
+3. Never start a watch without user confirmation. To list, stop, edit, or take over an existing watch into the current session, use `list --json`, `stop <id>`, `edit-card <id> --file <new-card>`, or `reassign <id>`.
