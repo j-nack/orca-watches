@@ -2,13 +2,19 @@
 
 A custom right-sidebar panel and status bar item for [Orca](https://orca.dev) that shows everything your agents are waiting on — powered by a bundled watcher that runs on your Mac.
 
-| Grouped list & linked sessions | Watch detail & formatted card | Settings, tools & models |
+| Grouped list & linked sessions | Watch detail & formatted card | Watch settings & API key setup |
 | :---: | :---: | :---: |
-| ![Watches list grouped by repo and linked agent sessions](docs/watches-list.png) | ![Watch detail with guided edit and formatted markdown card](docs/watches-detail.png) | ![Watches settings with connected tools, custom icons, and frontier-first model pickers](docs/watches-settings.png) |
+| ![Watches list grouped by repo and linked agent sessions](docs/watches-list.png) | ![Watch detail with session controls, summary, and a formatted watch card](docs/watches-detail.png) | ![Watches settings with connected tools and the empty inline ClickUp API key field](docs/watches-settings.png) |
+
+Screenshots show Watches 0.2.1 with example data.
 
 ## Get started
 
-Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`. Install **Watches** from Orca’s Community Plugins catalog, review the requested access, then open the panel and choose **Settings → Install & start watcher**. Enable the tools you want to watch.
+Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`.
+
+In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.2.1` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
+
+Open the Watches panel and choose **Settings → Install & start watcher**. Enable the tools you want to watch. For an API key, open the tool’s setup, choose **Save API key**, paste the key into the password field, and click **Save** to store it in macOS Keychain.
 
 For direct Google access, Watches uses an existing local Google OAuth credential profile. Composio is another option for Gmail. Testing the Sheets connection uses a spreadsheet from one of your existing Sheets watches. The optional Cubby integration needs a read-only API key and the API address provided by Cubby. Set the address as `cubby_api_base` in `~/.watch/config.json`.
 
