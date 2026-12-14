@@ -12,7 +12,7 @@ Screenshots show Watches 0.2.1 with example data.
 
 Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`.
 
-In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.2.1` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
+In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.2.4` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
 
 Open the Watches panel and choose **Settings → Install & start watcher**. Enable the tools you want to watch. For an API key, open the tool’s setup, choose **Save API key**, paste the key into the password field, and click **Save** to store it in macOS Keychain.
 
@@ -24,6 +24,8 @@ Email needs no Composio. In Settings, open **Email** and press **Add an inbox**:
 A saved Google sign-in with Gmail access and Gmail connected in Composio also still work. A watch can wait for a reply in a thread (`--account you@x.com --message <Message-ID>`) or for any new mail from a person (`--account you@x.com --from ann@vendor.com`, or `@vendor.com`).
 
 **Google sign-ins already on this Mac** are reused, including the one a Google Workspace MCP server saved (`~/.google_workspace_mcp/credentials/`). Watches reads Google directly, without starting the server or a model, and offers only what the sign-in was granted: Gmail, Sheets, Drive, and **Google Chat** (replies in a space, direct message or thread).
+
+**Any other service with an API:** in Settings press **Add your own connector**, then give it a name, an `https` address to watch and its key. Watches only reads that address and keeps the key in macOS Keychain. Quo and Cubby are listed only once you have set them up.
 
 Press **Hide** on any tool you do not use; it moves to **Hidden** at the bottom. Your choices are also copied to `panel-settings.json` in the watch folder, so a reinstall starts where you left off. Testing the Sheets connection uses a spreadsheet from one of your existing Sheets watches. The optional Cubby integration needs a read-only API key and the API address provided by Cubby. Set the address as `cubby_api_base` in `~/.watch/config.json`.
 
