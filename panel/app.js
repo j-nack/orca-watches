@@ -709,6 +709,8 @@
     }
     state.busy = ''
     render()
+    const toast = root.querySelector('.toast')
+    if (toast && typeof toast.scrollIntoView === 'function') toast.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
 
   async function launchSetupAgent(toolId, toolName) {
@@ -813,6 +815,8 @@
       }
       state.busy = ''
       render()
+      const toast = root.querySelector('.toast')
+      if (toast && typeof toast.scrollIntoView === 'function') toast.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
       return
     }
     const toolName = state.customToolName.trim()
@@ -840,6 +844,8 @@
     }
     state.busy = ''
     render()
+    const toast = root.querySelector('.toast')
+    if (toast && typeof toast.scrollIntoView === 'function') toast.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
 
   function suggestKeyName(toolName) {

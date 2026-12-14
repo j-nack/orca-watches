@@ -96,6 +96,7 @@ const bundledScript = () => {
     return script()
   }
 }
+const setupScript = () => (deps.exists(bundledScript()) ? bundledScript() : script())
 
 /** A path is read only when it sits inside the watch tool's own folder. */
 function inside(path: string): boolean {
@@ -724,9 +725,9 @@ interface OrcaMcpServer {
 async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   let lastScanError = ''
   const [setupRes, connRes, inboxesRes, mcpRes] = await Promise.all([
-    deps.run(['/usr/bin/python3', script(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
-    deps.run(['/usr/bin/python3', script(), 'setup', 'connections', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
-    deps.run(['/usr/bin/python3', script(), 'setup', 'inboxes'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'connections', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'inboxes'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
     deps.run([ORCA_CLI[0], 'mcp', 'list', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
   ])
 
@@ -1011,7 +1012,7 @@ async function getSettings(orca: OrcaWorkerApi): Promise<WatchSettingsState> {
     setting(orca, 'statusBarFormat'),
     scanTools(),
     scanModels(),
-    deps.run(['/usr/bin/python3', script(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
   ])
   const parsedSetup = setupRes.code === 0 ? parseSetupStatus(setupRes.stdout) : { savedKeys: new Set<string>(), googleAccounts: [] }
   const { daemon, engineConfig } = await readDaemonAndEngineConfig(parsedSetup.savedKeys)
@@ -1122,9 +1123,15 @@ async function saveKeyToKeychain(keyName: string, rawSecret: string, label?: str
   if (!secret) return { ok: false, message: 'Nothing was pasted.' }
   if (/[\n\r"]/.test(secret)) return { ok: false, message: 'The pasted key contained a line break or quote.' }
 
-  const secLine = `add-generic-password -U -s orca-watches -a ${keyName} -w "${secret.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
+  const escapedSecret = secret.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  const secLine = `add-generic-password -U -s orca-watches -a ${keyName} -w "${escapedSecret}"\n`
   const saveRes = await deps.run(['/usr/bin/security', '-i'], 30_000, { input: secLine })
   if (saveRes.code !== 0) return { ok: false, message: 'macOS Keychain refused to save the key.' }
+  if (deps.exists(join(deps.home, '.claude', 'watch'))) {
+    // Keep legacy vaulta-watch Keychain service in sync for users who still have an older ~/.claude/watch daemon.
+    const legacyLine = `add-generic-password -U -s vaulta-watch -a ${keyName} -w "${escapedSecret}"\n`
+    await deps.run(['/usr/bin/security', '-i'], 15_000, { input: legacyLine }).catch(() => undefined)
+  }
   const display = label && label !== keyName ? `${label} (${keyName}, ${secret.length} chars)` : `${keyName} (${secret.length} chars)`
   return { ok: true, message: `Saved ${display} to Keychain.` }
 }
@@ -1135,7 +1142,7 @@ async function setupKey(input: { keyName: string; secret?: string }): Promise<Ou
     if (typeof input.secret === 'string') {
       return saveKeyToKeychain(keyName, input.secret)
     }
-    const out = await deps.run(['/usr/bin/python3', script(), 'setup', 'ask', keyName], 320_000)
+    const out = await deps.run(['/usr/bin/python3', setupScript(), 'setup', 'ask', keyName], 320_000)
     const msg = firstLine(out.stdout || out.stderr)
     if (out.code !== 0) return { ok: false, message: msg || 'Key was not saved.' }
     return { ok: true, message: msg || `Saved ${keyName} to Keychain.` }
