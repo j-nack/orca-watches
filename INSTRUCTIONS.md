@@ -8,7 +8,8 @@ Check `~/.watch/bin/watch.py` first, then `~/.claude/watch/bin/watch.py` (or `$W
 ## Checking allowed tools
 Read `<WATCH_HOME>/config.json`:
 - `watch_allowed_tools` lists the sources the user opted into in Orca Settings → Watches. Respect their allowlist.
-- `watch_allowed_sub_items` lists enabled sub-accounts (such as Composio apps/inboxes).
+- `watch_allowed_sub_items` lists enabled sub-accounts (such as Composio apps/inboxes). An `inbox:` entry counts wherever it is listed (under `gmail` or under a Composio connector).
+- `custom_apis` lists connectors the user added. A `custom:<name>` entry in `watch_allowed_tools` is watched with `--source api --connector <name>` (optional `--path`, `--ignore-keys a,b`). The watcher sends the key itself; never read or pass it.
 
 ## Starting a watch
 1. Propose a concise watch card first (Waiting for, When it changes, Do without asking, Draft for review, Give up) and confirm with the user before starting.

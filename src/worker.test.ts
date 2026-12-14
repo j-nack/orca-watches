@@ -287,6 +287,8 @@ test('summary failover: falls back to backup model when primary fails', async ()
   await w.deactivate()
 })
 
+let composioListing = ''
+
 test('settings: discovers Orca MCP servers, expands Composio inboxes, saves allowlist and custom icons', async () => {
   const written: Record<string, string> = {}
   main.useDeps({
@@ -332,6 +334,9 @@ test('settings: discovers Orca MCP servers, expands Composio inboxes, saves allo
       if (argv[2] === 'setup' && argv[3] === 'inboxes') {
         return { code: 0, stdout: '2 inboxes this Composio key opens:\n  ops@example.com\n  sales@example.com\n', stderr: '' }
       }
+      if (argv[2] === 'setup' && argv[3] === 'connections' && composioListing) {
+        return { code: 0, stdout: composioListing, stderr: '' }
+      }
       return { code: 0, stdout: '', stderr: '' }
     },
   })
@@ -348,6 +353,8 @@ test('settings: discovers Orca MCP servers, expands Composio inboxes, saves allo
 
   const composio = st.tools.find(t => t.id === 'mcp:connect-composio')!
   assert.equal(composio.isAggregator, true)
+  assert.equal(composio.name, 'Composio')
+  assert.deepEqual(composio.children?.map(c => c.detail), ['Gmail', 'Gmail'])
   assert.equal(composio.children?.length, 2)
   assert.deepEqual(composio.children?.map(c => c.label), ['ops@example.com', 'sales@example.com'])
 
@@ -366,6 +373,13 @@ test('settings: discovers Orca MCP servers, expands Composio inboxes, saves allo
   assert.deepEqual(cfg.own_emails, ['me@example.com'])
   assert.deepEqual(cfg.watch_allowed_tools, ['gmail', 'clickup', 'mcp:connect-composio'])
   assert.deepEqual(cfg.watch_allowed_sub_items, { 'mcp:connect-composio': ['inbox:ops@example.com'] })
+
+  composioListing = JSON.stringify([
+    { id: 'googledrive:googledrive_a-b', toolkit: 'googledrive', name: 'Google Drive', account: 'googledrive_a-b', display: 'me@example.com' },
+  ])
+  const named = await w.request('watches.getSettings', { refreshTools: true })
+  const row = named.tools.find(t => t.id === 'mcp:connect-composio')!.children![0]
+  assert.deepEqual([row.id, row.label, row.detail], ['googledrive:googledrive_a-b', 'me@example.com', 'Google Drive'])
 
   const iconRes = await w.request('watches.setIcon', { toolKey: 'clickup', iconId: 'kanban' })
   assert.equal(iconRes.ok, true)
@@ -519,4 +533,135 @@ test('listTargets puts active session first and reassign calls watch.py reassign
   assert.ok(reassignRun.includes('sess-new-999'))
   assert.ok(reassignRun.includes('codex'))
   await w.deactivate()
+})
+
+/** A settings host: which keys are saved, which Google sign-ins exist, what Composio lists. */
+function toolHost(written: Record<string, string>, opts: { saved?: string[]; google?: string; composio?: unknown[] } = {}) {
+  main.useDeps({
+    home: '/home/test',
+    tmp: '/tmp/test',
+    listDir: () => [],
+    watchDir: () => () => undefined,
+    exists: () => false,
+    readText: async p => written[p] ?? null,
+    writeText: async (p, t) => { written[p] = t },
+    remove: async () => undefined,
+    append: async () => undefined,
+    run: async argv => {
+      let stdout = ''
+      if (argv[1] === 'mcp') stdout = JSON.stringify({ result: { servers: [{ name: 'connect-composio', transport: 'http' }] } })
+      else if (argv[3] === 'status') stdout = [...(opts.saved ?? []).map(k => `SAVED  key (${k}), 9 characters`), `Google sign-ins found: ${opts.google ?? 'none'}`].join('\n')
+      else if (argv[3] === 'connections') stdout = JSON.stringify(opts.composio ?? [])
+      return { code: 0, stdout, stderr: '' }
+    },
+  })
+}
+
+const gmailConn = (email: string) => ({ id: `gmail:${email}`, toolkit: 'gmail', name: 'Gmail', account: email, display: email })
+
+test('settings: set-up tools come before ones that need setup', async () => {
+  toolHost({}, { saved: ['QUO_API_KEY'] })
+  const w = await mountWorker(main, { host: host() })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  const builtin = st.tools.filter(t => t.kind === 'builtin').map(t => t.status === 'needs-setup')
+  assert.deepEqual(builtin, [...builtin].sort((a, b) => Number(a) - Number(b)))
+  assert.equal(st.tools[0].status, 'ready')
+})
+
+test('settings: Email lists direct and Composio inboxes, and a tick shows under both parents', async () => {
+  toolHost({}, { google: 'me@direct.com', composio: [gmailConn('a@x.com'), gmailConn('me@direct.com')] })
+  const w = await mountWorker(main, { host: host() })
+  await w.request('watches.saveTools', { enabledTools: ['gmail'], enabledSubItems: { gmail: ['inbox:a@x.com'] } })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  const email = st.tools.find(t => t.id === 'gmail')!
+  assert.deepEqual(email.children?.map(c => [c.id, c.detail, c.enabled]), [
+    ['inbox:a@x.com', 'Composio', true],
+    ['inbox:me@direct.com', 'Google sign-in', false],
+  ])
+  const inComposio = st.tools.find(t => t.id === 'mcp:connect-composio')!.children!.find(c => c.id === 'inbox:a@x.com')!
+  assert.equal(inComposio.enabled, true)
+})
+
+test('settings: Email works with only a direct sign-in and no Composio', async () => {
+  toolHost({}, { google: 'me@direct.com' })
+  const w = await mountWorker(main, { host: host() })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  const email = st.tools.find(t => t.id === 'gmail')!
+  assert.equal(email.status, 'ready')
+  assert.deepEqual(email.children?.map(c => c.label), ['me@direct.com'])
+})
+
+test('settings: Cubby shows only where its key is saved', async () => {
+  toolHost({})
+  const w = await mountWorker(main, { host: host() })
+  const without = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(without.tools.some(t => t.id === 'cubby'), false)
+  toolHost({}, { saved: ['CUBBY_READONLY_API_KEY'] })
+  const withKey = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(withKey.tools.some(t => t.id === 'cubby'), true)
+})
+
+test('custom API connector: saved to the watcher config, listed, removable; bad input refused', async () => {
+  const written: Record<string, string> = {}
+  toolHost(written)
+  const w = await mountWorker(main, { host: host() })
+  const cfg = () => JSON.parse(written['/home/test/.claude/watch/config.json'] ?? '{}')
+  const save = (patch: Record<string, string>) => w.request('watches.saveConnector', {
+    toolName: 'Linear', url: 'https://api.linear.app/issues', keyName: 'LINEAR_API_KEY', auth: 'bearer', header: '', secret: 'abc123', ...patch,
+  })
+  assert.equal((await save({ url: 'http://example.com' })).ok, false)
+  assert.equal((await save({ url: 'https://user:pw@example.com' })).ok, false)
+  assert.equal((await save({ keyName: 'CLICKUP_API_TOKEN' })).ok, false)
+  assert.equal((await save({ auth: 'header', header: 'bad header' })).ok, false)
+  assert.equal(cfg().custom_apis, undefined)
+
+  assert.equal((await save({})).ok, true)
+  assert.deepEqual(cfg().custom_apis.linear, {
+    name: 'Linear', url: 'https://api.linear.app/issues', key_name: 'LINEAR_API_KEY', header: 'Authorization', prefix: 'Bearer ',
+  })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  const tool = st.tools.find(t => t.id === 'custom:linear')!
+  assert.deepEqual([tool.status, tool.custom], ['ready', true])
+  assert.match(tool.statusNote, /api\.linear\.app/)
+
+  assert.equal((await w.request('watches.removeConnector', { id: 'custom:linear' })).ok, true)
+  assert.deepEqual(cfg().custom_apis, {})
+  const after = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(after.tools.some(t => t.id === 'custom:linear'), false)
+})
+
+test('custom connector: a key-only save cannot take over or strip a connector that has an address', async () => {
+  const written: Record<string, string> = {}
+  toolHost(written)
+  const w = await mountWorker(main, { host: host() })
+  const save = (patch: Record<string, string>) => w.request('watches.saveConnector', {
+    toolName: 'Service A', url: 'https://a.example/v1', keyName: 'SHARED_API_KEY', auth: 'bearer', secret: 'aaa', ...patch,
+  })
+  assert.equal((await save({})).ok, true)
+  assert.equal((await save({ toolName: 'Service B', url: '', secret: 'bbb' })).ok, false)
+  assert.equal((await save({ url: '', keyName: 'OTHER_API_KEY', secret: 'bbb' })).ok, false)
+  assert.equal((await save({ toolName: 'Health', url: '', keyName: 'HEALTHCHECKS_IO_API_KEY' })).ok, false)
+  // saving again without retyping the key keeps it
+  assert.equal((await save({ url: 'https://a.example/v2', secret: '' })).ok, true)
+  const api = JSON.parse(written['/home/test/.claude/watch/config.json']).custom_apis['service-a']
+  assert.deepEqual([api.url, api.key_name], ['https://a.example/v2', 'SHARED_API_KEY'])
+})
+
+test('custom connector: removing it also removes it from the allowlist', async () => {
+  const written: Record<string, string> = {}
+  toolHost(written)
+  const w = await mountWorker(main, { host: host() })
+  await w.request('watches.saveConnector', { toolName: 'Demo', url: 'https://d.example', secret: '' })
+  await w.request('watches.saveTools', { enabledTools: ['command', 'custom:demo'], enabledSubItems: {} })
+  await w.request('watches.removeConnector', { id: 'custom:demo' })
+  assert.deepEqual(JSON.parse(written['/home/test/.claude/watch/config.json']).watch_allowed_tools, ['command'])
+})
+
+test('settings: Slack is ready only with a Slack key', async () => {
+  toolHost({})
+  const w = await mountWorker(main, { host: host() })
+  const slack = async () => (await w.request('watches.getSettings', { refreshTools: true })).tools.find(t => t.id === 'slack')!
+  assert.equal((await slack()).status, 'needs-setup')
+  toolHost({}, { saved: ['WATCH_SLACK_READ_TOKEN'] })
+  assert.equal((await slack()).status, 'ready')
 })

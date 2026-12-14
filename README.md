@@ -37,7 +37,7 @@ The watcher checks every five minutes while your Mac is awake. If you configure 
 ## Known limitations
 
 - **Read-only connector cross-checks in closed-session write-ups:** When a watch fires while its session is closed, Claude CLI can cross-check your read-only MCP connectors (`pickup_tools.json`) during the write-up. Non-Claude CLIs (Codex, Gemini, OpenCode, Grok) run in read-only mode using the watch card and detected change without MCP connector cross-checks until those CLIs expose matching read-only connector allowlists.
-- **Background MCP polling:** Direct API pollers (Email, ClickUp, Quo, Slack, Cubby, Sheets, Drive, Composio) are 100% agent-agnostic and spend zero AI tokens. Generic `--source mcp` background polling currently reads local `stdio` servers from `~/.claude.json` / `.mcp.json`.
+- **Background MCP polling:** Direct API pollers (Email, ClickUp, Quo, Slack, Sheets, Drive, Composio, and your own API connectors) are 100% agent-agnostic and spend zero AI tokens. Generic `--source mcp` background polling currently reads local `stdio` servers from `~/.claude.json` / `.mcp.json`.
 
 ## How it works
 

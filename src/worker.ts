@@ -112,7 +112,8 @@ let lastJson = ''
 let cards = new Map<string, { card: string; pickup: string }>()
 let iconOverrides: Record<string, string> = {}
 let toolConfig: { enabledTools: string[]; enabledSubItems: Record<string, string[]> } = { enabledTools: [], enabledSubItems: {} }
-let customApiTools: { id: string; name: string; keyName: string }[] = []
+interface CustomTool { id: string; name: string; keyName: string; url?: string; header?: string; prefix?: string }
+let customApiTools: CustomTool[] = []
 let seenChangedAt = 0
 
 async function readRecord(id: string): Promise<Record<string, unknown> | null> {
@@ -295,7 +296,7 @@ async function loadSummaryState(orca: OrcaWorkerApi): Promise<void> {
   }
   const cat = await safe(() => orca.storage.get('customApiTools'), null, orca)
   customApiTools = Array.isArray(cat)
-    ? (cat as unknown[]).filter((x): x is { id: string; name: string; keyName: string } =>
+    ? (cat as unknown[]).filter((x): x is CustomTool =>
         !!x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string' && typeof (x as { name?: unknown }).name === 'string' && typeof (x as { keyName?: unknown }).keyName === 'string')
     : []
   const seen = await safe(() => orca.storage.get('seenChangedAt'), 0, orca)
@@ -656,7 +657,7 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
     name: 'Email',
     needsGoogle: true,
     description: 'Watches Gmail threads for replies (including helpdesk split-thread replies) without spending model tokens.',
-    setupHint: 'Sign in with a local Google OAuth login (~/.config/workspace-mcp/credentials/) or connect via Composio.',
+    setupHint: 'Use whichever you have: sign in directly with Google (a saved login in ~/.config/workspace-mcp/credentials/), or connect Gmail in Composio and save your Composio key.',
   },
   {
     id: 'clickup',
@@ -722,6 +723,23 @@ interface OrcaMcpServer {
   transport?: string
 }
 
+async function readWatchConfig(): Promise<Record<string, unknown> | null> {
+  const raw = await deps.readText(join(watchHome(), 'config.json'))
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+const STATUS_RANK: Record<WatchToolItem['status'], number> = { ready: 0, 'local-mcp': 0, 'online-only': 1, 'needs-setup': 2 }
+
+const hostOf = (url: string): string => {
+  try { return new URL(url).host } catch { return url }
+}
+
 async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   let lastScanError = ''
   const [setupRes, connRes, inboxesRes, mcpRes] = await Promise.all([
@@ -733,13 +751,13 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
 
   const parsedSetup = setupRes.code === 0 ? parseSetupStatus(setupRes.stdout) : { savedKeys: new Set<string>(), googleAccounts: [] }
   const composioInboxes = inboxesRes.code === 0 ? parseComposioInboxes(inboxesRes.stdout) : []
-  let composioConnections: { id: string; toolkit: string; name: string; account: string }[] = []
+  let composioConnections: { id: string; toolkit: string; name: string; account: string; display?: string }[] = []
   if (connRes.code === 0 && connRes.stdout.trim().startsWith('[')) {
     try {
       const parsed = JSON.parse(connRes.stdout)
       if (Array.isArray(parsed)) {
         composioConnections = parsed.filter(
-          (x): x is { id: string; toolkit: string; name: string; account: string } =>
+          (x): x is { id: string; toolkit: string; name: string; account: string; display?: string } =>
             !!x && typeof x === 'object' && typeof x.toolkit === 'string' && typeof x.name === 'string' && typeof x.account === 'string',
         )
       }
@@ -761,6 +779,24 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
 
   const enabledSet = new Set(toolConfig.enabledTools)
   const isEnabled = (id: string) => enabledSet.has(id)
+  // An inbox shows under Email and under Composio; a tick saved on either counts for both.
+  const savedInboxes = new Set(Object.values(toolConfig.enabledSubItems).flat().filter(x => x.startsWith('inbox:')))
+
+  // Cubby is one company's tool: listed only where it is already set up.
+  const showCubby = parsedSetup.savedKeys.has('CUBBY_READONLY_API_KEY') || !!(await readWatchConfig())?.cubby_api_base
+  const builtins = BUILTIN_TOOLS.filter(t => t.id !== 'cubby' || showCubby)
+
+  const directInboxes = parsedSetup.googleAccounts.map(e => e.toLowerCase())
+  const composioGmail = [...new Set([
+    ...composioConnections.filter(c => c.toolkit === 'gmail').map(c => c.account.toLowerCase()),
+    ...composioInboxes,
+  ])]
+  const inboxes: ToolSubItem[] = [...new Set([...directInboxes, ...composioGmail])].sort().map(email => ({
+    id: `inbox:${email}`,
+    label: email,
+    detail: directInboxes.includes(email) ? 'Google sign-in' : 'Composio',
+    enabled: savedInboxes.has(`inbox:${email}`),
+  }))
 
   // Map Orca MCP servers that correspond to built-in pollers so we annotate instead of duplicating.
   const matchedOrcaByBuiltin = new Map<string, OrcaMcpServer>()
@@ -768,7 +804,8 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   for (const s of mcpServers) {
     const name = String(s.name || s.id || '')
     const isAgg = isAggregatorName(name)
-    const builtinId = isAgg ? '' : matchBuiltinForMcp(name)
+    const matched = isAgg ? '' : matchBuiltinForMcp(name)
+    const builtinId = builtins.some(t => t.id === matched) ? matched : ''
     if (builtinId && s.transport === 'http' && !matchedOrcaByBuiltin.has(builtinId)) {
       matchedOrcaByBuiltin.set(builtinId, s)
     } else {
@@ -778,7 +815,7 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
 
   const tools: WatchToolItem[] = []
 
-  for (const bt of BUILTIN_TOOLS) {
+  for (const bt of builtins) {
     const orcaMatch = matchedOrcaByBuiltin.get(bt.id)
     let ready = true
     let note = 'Ready'
@@ -789,13 +826,16 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
         : (orcaMatch ? 'Connected in Orca · needs watch key' : 'Needs API key')
     } else if (bt.needsGoogle) {
       const hasGoogle = parsedSetup.googleAccounts.length > 0
-      const hasComposio = bt.id === 'gmail' && composioInboxes.length > 0
-      ready = hasGoogle || hasComposio
-      note = ready
-        ? (hasGoogle ? `${parsedSetup.googleAccounts.length} Google sign-in${parsedSetup.googleAccounts.length === 1 ? '' : 's'}` : 'Via Composio')
-        : 'Needs Google sign-in'
+      const viaComposio = bt.id === 'gmail' ? composioGmail.filter(e => !directInboxes.includes(e)).length : 0
+      ready = hasGoogle || viaComposio > 0
+      const parts = [
+        hasGoogle ? `${directInboxes.length} Google sign-in${directInboxes.length === 1 ? '' : 's'}` : '',
+        viaComposio ? `${viaComposio} Composio inbox${viaComposio === 1 ? '' : 'es'}` : '',
+      ].filter(Boolean)
+      note = ready ? parts.join(' · ') : (bt.id === 'gmail' ? 'Needs Google sign-in or Composio' : 'Needs Google sign-in')
     } else if (bt.id === 'slack') {
-      note = orcaMatch ? 'Connected in Orca' : 'Ready'
+      ready = parsedSetup.savedKeys.has('WATCH_SLACK_READ_TOKEN') || parsedSetup.savedKeys.has('ALERT_BOT_TOKEN')
+      note = ready ? (orcaMatch ? 'Key saved · connected in Orca' : 'Key saved') : (orcaMatch ? 'Connected in Orca · needs watch key' : 'Needs a Slack key')
     } else if (bt.id === 'command') {
       note = 'Local shell commands'
     }
@@ -809,6 +849,7 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
       description: bt.description,
       setupHint: bt.setupHint,
       ...(bt.keyName ? { keyName: bt.keyName, hasKey: parsedSetup.savedKeys.has(bt.keyName) } : {}),
+      ...(bt.id === 'gmail' && inboxes.length ? { children: inboxes } : {}),
     })
   }
 
@@ -845,9 +886,9 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
           const subId = c.toolkit === 'gmail' ? `inbox:${c.account.toLowerCase()}` : `${c.toolkit}:${c.account}`
           return {
             id: subId,
-            label: c.account,
-            detail: `${c.name} · via Composio`,
-            enabled: hasSubChoice ? subSet.has(subId) : false,
+            label: c.display || c.account,
+            detail: c.name,
+            enabled: subId.startsWith('inbox:') ? savedInboxes.has(subId) : hasSubChoice && subSet.has(subId),
           }
         })
       } else if (composioInboxes.length > 0) {
@@ -856,8 +897,8 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
         children = composioInboxes.map(email => ({
           id: `inbox:${email}`,
           label: email,
-          detail: 'Gmail · via Composio',
-          enabled: hasSubChoice ? subSet.has(`inbox:${email}`) : false,
+          detail: 'Gmail',
+          enabled: savedInboxes.has(`inbox:${email}`),
         }))
       } else if (hasKey) {
         status = 'ready'
@@ -870,7 +911,7 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
 
     tools.push({
       id,
-      name,
+      name: /composio/i.test(name) ? 'Composio' : name,
       kind: 'mcp',
       transport,
       status,
@@ -885,19 +926,27 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   }
 
   for (const ct of customApiTools) {
+    const slug = ct.id.replace(/^custom:/, '')
     tools.push({
       id: ct.id,
       name: ct.name,
       kind: 'builtin',
+      custom: true,
       status: 'ready',
-      statusNote: `Keychain · ${ct.keyName}`,
+      statusNote: ct.url ? `${hostOf(ct.url)} · ${ct.keyName ? 'key saved' : 'no key'}` : `Keychain · ${ct.keyName}`,
       enabled: isEnabled(ct.id),
-      description: `Custom API key (${ct.keyName}) saved in macOS Keychain under orca-watches for agents and custom script watches.`,
-      setupHint: `Stored in macOS Keychain as ${ct.keyName} (service orca-watches). Click Update API key to replace it.`,
-      keyName: ct.keyName,
-      hasKey: true,
+      description: ct.url
+        ? `Your API connector. Watches ${ct.url} and fires when the answer changes. Agents use: --source api --connector ${slug}`
+        : `Custom API key (${ct.keyName}) saved in macOS Keychain under orca-watches for agents and custom script watches.`,
+      setupHint: ct.keyName
+        ? `Stored in macOS Keychain as ${ct.keyName} (service orca-watches). Click Update API key to replace it.`
+        : 'No key needed.',
+      ...(ct.keyName ? { keyName: ct.keyName, hasKey: true } : {}),
     })
   }
+
+  // Set-up tools first; the order within each group is unchanged.
+  tools.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status])
 
   return { tools, error: lastScanError }
 }
@@ -1153,6 +1202,7 @@ async function setupKey(input: { keyName: string; secret?: string }): Promise<Ou
 }
 
 const CUSTOM_KEY_RE = /^[A-Z][A-Z0-9_]{2,63}$/
+const RESERVED_KEY_NAMES = new Set(['HEALTHCHECKS_IO_API_KEY'])
 
 async function setupCustomKeyInternal(
   orca: OrcaWorkerApi | null,
@@ -1168,6 +1218,11 @@ async function setupCustomKeyInternal(
   }
   if (ALLOWED_SETUP_KEYS.has(keyName)) {
     return setupKey({ keyName, secret: rawSecret })
+  }
+  if (RESERVED_KEY_NAMES.has(keyName)) return { ok: false, message: `${keyName} belongs to a built-in tool. Choose another key name.` }
+  if (orca) {
+    const held = customApiTools.find(t => t.url && (t.keyName === keyName || t.id === `custom:${slugOf(toolName)}`))
+    if (held) return { ok: false, message: `${held.name} is a connector with an API address. Remove it first, or fill in the address.` }
   }
 
   let secret = ''
@@ -1203,6 +1258,98 @@ async function setupCustomKeyInternal(
     await orca.storage.set('customApiTools', customApiTools as never)
   }
   return saved
+}
+
+/** Change config.json without losing what else is in it. False when the file cannot be read as JSON. */
+async function updateWatchConfig(change: (cfg: Record<string, unknown>) => void): Promise<boolean> {
+  const cfg = await readWatchConfig()
+  if (!cfg) return false
+  change(cfg)
+  try { mkdirSync(watchHome(), { recursive: true }) } catch { /* ignore */ }
+  await deps.writeText(join(watchHome(), 'config.json'), JSON.stringify(cfg, null, 2) + '\n')
+  return true
+}
+
+const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+
+interface ConnectorInput { toolName: string; url?: string; keyName?: string; secret?: string; auth?: string; header?: string }
+
+async function saveConnector(orca: OrcaWorkerApi, input: ConnectorInput): Promise<Outcome> {
+  const url = String(input.url || '').trim()
+  const secret = String(input.secret || '').trim()
+  const keyName = String(input.keyName || '').trim().toUpperCase()
+  if (!url) return setupCustomKeyInternal(orca, input.toolName, keyName, secret)
+
+  const toolName = clip(String(input.toolName || '').trim(), 48)
+  const slug = slugOf(toolName)
+  if (!slug) return { ok: false, message: 'Enter a name using letters or numbers.' }
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return { ok: false, message: 'That API address is not a full URL.' } }
+  const local = parsed.hostname === '127.0.0.1' // plain http only for a server on this Mac
+  if (!(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && local))) {
+    return { ok: false, message: 'The API address must start with https://' }
+  }
+  if (parsed.username || parsed.password) return { ok: false, message: 'Put the key in the API key box, not in the address.' }
+
+  let header = 'Authorization'
+  let prefix = 'Bearer '
+  if (input.auth === 'raw') prefix = ''
+  if (input.auth === 'header') {
+    header = String(input.header || '').trim()
+    prefix = ''
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(header)) return { ok: false, message: 'Enter the header name, e.g. X-API-Key.' }
+  }
+
+  const id = `custom:${slug}`
+  if (secret) {
+    if (!CUSTOM_KEY_RE.test(keyName)) return { ok: false, message: 'Key name must be uppercase letters, numbers, and underscores (e.g. LINEAR_API_KEY).' }
+    if (ALLOWED_SETUP_KEYS.has(keyName) || RESERVED_KEY_NAMES.has(keyName)) {
+      return { ok: false, message: `${keyName} belongs to a built-in tool. Choose another key name.` }
+    }
+    const other = customApiTools.find(t => t.keyName === keyName && t.id !== id)
+    if (other) return { ok: false, message: `${other.name} already uses ${keyName}. Choose another key name.` }
+  }
+  if (!(await readWatchConfig())) return { ok: false, message: 'The watcher config file is damaged, so nothing was saved.' }
+  if (secret) {
+    const saved = await saveKeyToKeychain(keyName, secret, toolName)
+    if (!saved.ok) return saved
+  }
+
+  // Saved again without retyping the key: keep the one it has.
+  const kept = customApiTools.find(t => t.id === id)?.keyName ?? ''
+  const entry: CustomTool = { id, name: toolName, keyName: secret ? keyName : kept, url, header, prefix }
+  const written = await updateWatchConfig(cfg => {
+    cfg.custom_apis = {
+      ...(cfg.custom_apis as Record<string, unknown> | undefined),
+      [slug]: { name: toolName, url, key_name: entry.keyName, header, prefix },
+    }
+  })
+  if (!written) return { ok: false, message: 'The watcher config file is damaged, so the connector was not saved.' }
+  customApiTools = [...customApiTools.filter(x => x.id !== id), entry]
+  await orca.storage.set('customApiTools', customApiTools as never)
+  return { ok: true, message: `Saved ${toolName}. If the watcher was installed before this version, press Reinstall / restart.` }
+}
+
+async function removeConnector(orca: OrcaWorkerApi, input: { id: string }): Promise<Outcome> {
+  const tool = customApiTools.find(t => t.id === input.id)
+  if (!tool) return { ok: false, message: 'That connector is not there.' }
+  const enabledTools = toolConfig.enabledTools.filter(x => x !== tool.id)
+  const done = await updateWatchConfig(cfg => {
+    if (tool.url) {
+      const apis = { ...(cfg.custom_apis as Record<string, unknown> | undefined) }
+      delete apis[tool.id.replace(/^custom:/, '')]
+      cfg.custom_apis = apis
+    }
+    cfg.watch_allowed_tools = enabledTools
+  })
+  if (!done) return { ok: false, message: 'The watcher config file is damaged, so nothing was removed.' }
+  toolConfig = { ...toolConfig, enabledTools }
+  await orca.storage.set('toolConfig', toolConfig as never)
+  last = { ...last, enabledTools: [...toolConfig.enabledTools] }
+  customApiTools = customApiTools.filter(t => t.id !== tool.id)
+  await orca.storage.set('customApiTools', customApiTools as never)
+    orca.panels.post('watches.changed', last)
+  return { ok: true, message: `Removed ${tool.name}.${tool.keyName ? ` Its key stays in Keychain as ${tool.keyName}.` : ''}` }
 }
 
 async function setupWithAgent(
@@ -1541,10 +1688,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.rename', async ({ id, title }) => rename(orca, id, title))
   orca.panels.handle('watches.getSettings', async () => getSettings(orca))
   orca.panels.handle('watches.saveSettings', async patch => saveSettings(orca, patch))
-  orca.panels.handle('watches.saveTools', async input => saveTools(orca, input))
+  orca.panels.handle('watches.saveTools', async input => { await ready; return saveTools(orca, input) })
   orca.panels.handle('watches.setIcon', async input => setIcon(orca, input))
-  orca.panels.handle('watches.setupKey', async input => setupKey(input))
-  orca.panels.handle('watches.setupCustomKey', async input => setupCustomKeyInternal(orca, input.toolName, input.keyName, input.secret))
+  orca.panels.handle('watches.setupKey', async input => { await ready; return setupKey(input) })
+  orca.panels.handle('watches.setupCustomKey', async input => { await ready; return setupCustomKeyInternal(orca, input.toolName, input.keyName, input.secret) })
+  orca.panels.handle('watches.saveConnector', async input => { await ready; return saveConnector(orca, input) })
+  orca.panels.handle('watches.removeConnector', async input => { await ready; return removeConnector(orca, input) })
   orca.panels.handle('watches.setupWithAgent', async input => setupWithAgent(orca, input))
   orca.panels.handle('watches.installDaemon', async () => installDaemon(orca))
   orca.panels.handle('watches.checkSources', async () => checkSources())

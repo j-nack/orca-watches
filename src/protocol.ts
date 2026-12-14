@@ -20,6 +20,8 @@ export interface WatchToolItem {
   enabled: boolean
   isAggregator?: boolean
   children?: ToolSubItem[]
+  /** A connector the user added; it can be removed. */
+  custom?: boolean
   /** Plain-English description of what this tool watches (shown when expanded). */
   description?: string
   /** How to configure or obtain credentials for this tool. */
@@ -191,6 +193,14 @@ declare module 'orca' {
     }
     'watches.setupCustomKey': {
       input: { toolName: string; keyName: string; secret?: string }
+      output: Outcome
+    }
+    'watches.saveConnector': {
+      input: { toolName: string; url?: string; keyName?: string; secret?: string; auth?: string; header?: string }
+      output: Outcome
+    }
+    'watches.removeConnector': {
+      input: { id: string }
       output: Outcome
     }
     'watches.setupWithAgent': {

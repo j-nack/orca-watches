@@ -142,7 +142,9 @@ def cmd_ask(a):
 
 def cmd_status(a, config):
     for name, (label, where) in KNOWN_KEYS.items():
-        v = S.read_env_value(name)
+        v = S.alert_bot_token() if name == "ALERT_BOT_TOKEN" else S.read_env_value(name)    # also its own Keychain item
+        if not v and name == "CUBBY_READONLY_API_KEY":
+            continue    # listed only for someone who uses it
         print(f"SAVED  {label} ({name}), {len(v)} characters" if v
               else f"MISSING  {label}. Make it: {where}. Then run: watch setup ask {name}")
     names = (os.path.basename(p)[:-5] for p in glob.glob(os.path.join(S.CRED_DIR, "*.json")))
@@ -203,6 +205,47 @@ def _account_label(acct):
     return str(acct.get("id") or "Connected")
 
 
+def _composio_call(key, name, arguments):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    req = urllib.request.Request(S.COMPOSIO_MCP, json.dumps(body).encode(), {
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        "x-consumer-api-key": key,
+    })
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return S.unwrap_mcp(r.read().decode(errors="replace"))
+
+
+def _github_logins(key, account_ids):
+    """Current GitHub login per connection. Composio's stored one goes stale after a rename.
+    Any failure returns what it has; the caller falls back to the stored login."""
+    if not account_ids:
+        return {}
+    try:
+        res = _composio_call(key, "COMPOSIO_MULTI_EXECUTE_TOOL", {
+            "tools": [{"tool_slug": "GITHUB_GET_THE_AUTHENTICATED_USER", "account": i, "arguments": {}}
+                      for i in account_ids],
+            "sync_response_to_workbench": False})
+        out = {}
+        # results come back in the order the tools were sent
+        for i, item in zip(account_ids, (res.get("data") or {}).get("results") or []):
+            response = item.get("response") if isinstance(item, dict) else None
+            data = response.get("data") if isinstance(response, dict) else None
+            login = data.get("login") if isinstance(data, dict) else None
+            if login:
+                out[i] = login
+        return out
+    except Exception:
+        return {}
+
+
+def _account_display(acct, github_logins):
+    """The name to show. _account_label stays as it was: saved ticks are keyed on it."""
+    info = acct.get("user_info") if isinstance(acct.get("user_info"), dict) else {}
+    user = info.get("user") if isinstance(info.get("user"), dict) else {}
+    return (github_logins.get(acct.get("id")) or user.get("emailAddress")
+            or info.get("login") or _account_label(acct))
+
+
 def cmd_connections(a):
     key = S.read_env_value("COMPOSIO_CONSUMER_KEY")
     if not key:
@@ -211,21 +254,12 @@ def cmd_connections(a):
             return 0
         print("NOT SAVED  no Composio key yet. Run: watch setup ask COMPOSIO_CONSUMER_KEY")
         return 1
-    body = {
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {
-            "name": "COMPOSIO_MANAGE_CONNECTIONS",
-            "arguments": {"toolkits": [{"name": slug, "action": "list"} for slug, _ in COMPOSIO_TOOLKITS]},
-        },
-    }
-    req = urllib.request.Request(S.COMPOSIO_MCP, json.dumps(body).encode(), {
-        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-        "x-consumer-api-key": key,
-    })
-    with urllib.request.urlopen(req, timeout=30) as r:
-        res = S.unwrap_mcp(r.read().decode(errors="replace"))
+    res = _composio_call(key, "COMPOSIO_MANAGE_CONNECTIONS",
+                         {"toolkits": [{"name": slug, "action": "list"} for slug, _ in COMPOSIO_TOOLKITS]})
     results = (res.get("data") or {}).get("results") or {}
     names = dict(COMPOSIO_TOOLKITS)
+    github = ((results.get("github") or {}).get("accounts") or [])
+    logins = _github_logins(key, [x["id"] for x in github if x.get("id") and str(x.get("status", "")).upper() == "ACTIVE"])
     items = []
     for slug, info in sorted(results.items()):
         accts = (info or {}).get("accounts") or []
@@ -237,6 +271,7 @@ def cmd_connections(a):
                 "toolkit": slug,
                 "name": names.get(slug, slug.replace("_", " ").title()),
                 "account": _account_label(acct),
+                "display": _account_display(acct, logins),
             })
     items.sort(key=lambda x: (x["name"].lower(), x["account"].lower()))
     if getattr(a, "as_json", False):
@@ -247,7 +282,7 @@ def cmd_connections(a):
         return 1
     print(f"{len(items)} active Composio connections:")
     for it in items:
-        print(f"  {it['name']}: {it['account']}")
+        print(f"  {it['name']}: {it['display']}")
     return 0
 
 

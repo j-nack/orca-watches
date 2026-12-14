@@ -21,6 +21,7 @@
     quo: 'Quo',
     slack: 'Slack',
     cubby: 'Cubby',
+    api: 'API',
     sheets: 'Sheet',
     drive: 'Drive',
     command: 'CLI / Script',
@@ -126,12 +127,17 @@
     customKeyName: '',
     customKeyTouched: false,
     customKeySecret: '',
+    customUrl: '',
+    customAuth: 'bearer', // 'bearer' | 'raw' | 'header'
+    customHeader: '',
     // Inline API key prompt (replaces bare osascript dialog which cannot accept Cmd+V paste)
     keyPromptKey: '',
     keyPromptDraft: '',
     // Abbreviations modal
     abbrModalOpen: false,
     abbrSearch: '',
+    subQuery: {},
+    subGroup: 'service',
     abbrNewLong: '',
     abbrNewShort: '',
     abbrEditIdx: -1,
@@ -787,11 +793,27 @@
     render()
   }
 
+  async function removeConnector(id) {
+    if (state.busy) return
+    state.busy = 'remove-connector'
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.removeConnector', { id })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+      if (res.ok) state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not remove that connector.' }
+    }
+    state.busy = ''
+    render()
+  }
+
   async function saveAnyApiKey() {
     if (!window.orca || !window.orca.plugin) return
     const el = document.getElementById('custom-key-secret')
     const secret = String(el ? el.value : state.customKeySecret).trim()
-    if (!secret) {
+    const url = state.addKeyPreset === 'custom' ? state.customUrl.trim() : ''
+    if (!secret && !url) {
       state.note = { tone: 'danger', text: 'Paste or type your API key before saving.' }
       render()
       const input = document.getElementById('custom-key-secret')
@@ -821,26 +843,29 @@
     }
     const toolName = state.customToolName.trim()
     const keyName = state.customKeyName.trim().toUpperCase()
-    if (!toolName || !keyName) {
-      state.note = { tone: 'danger', text: 'Enter both a tool name and a Keychain key name (e.g. LINEAR_API_KEY).' }
+    if (!toolName || (secret && !keyName)) {
+      state.note = { tone: 'danger', text: 'Enter both a name and a Keychain key name (e.g. LINEAR_API_KEY).' }
       render()
       return
     }
     state.busy = 'custom-key'
-    state.note = { tone: 'info', text: 'Saving API key to macOS Keychain…' }
+    state.note = { tone: 'info', text: 'Saving…' }
     render()
     try {
-      const res = await window.orca.plugin.request('watches.setupCustomKey', { toolName, keyName, secret })
+      const res = await window.orca.plugin.request('watches.saveConnector', { toolName, url, keyName, secret, auth: state.customAuth, header: state.customHeader.trim() })
       state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
       if (res.ok) {
         state.customToolName = ''
         state.customKeyName = ''
         state.customKeyTouched = false
         state.customKeySecret = ''
+        state.customUrl = ''
+        state.customAuth = 'bearer'
+        state.customHeader = ''
         state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true })
       }
     } catch {
-      state.note = { tone: 'danger', text: 'Could not save API key to Keychain.' }
+      state.note = { tone: 'danger', text: 'Could not save the connector.' }
     }
     state.busy = ''
     render()
@@ -1096,7 +1121,7 @@
     else if (state.sort === 'checked') rows.sort((a, z) => (a.lastChecked ?? 0) - (z.lastChecked ?? 0))
     else rows.sort((a, z) => act(z) - act(a))
 
-    const sources = [...new Set([...b.rows.map(r => r.source), ...(b.enabledTools || []).filter(t => !t.startsWith('mcp:'))].filter(Boolean))].sort()
+    const sources = [...new Set([...b.rows.map(r => r.source), ...(b.enabledTools || []).filter(t => !t.startsWith('mcp:') && !t.startsWith('custom:') && t !== 'cubby')].filter(Boolean))].sort()
     const filtersOn = state.source !== '' || state.repo !== '' || state.sort !== 'recent' || state.showHidden || state.groupByRepo
     const hiddenVisibleCount = state.hidden.filter(id => b.rows.some(r => r.id === id)).length
 
@@ -1549,6 +1574,7 @@
                   ${t.hasKey ? 'Update API key' : 'Save API key'}
                 </button>
               ` : ''}
+              ${t.custom ? `<button type="button" class="btn btn-sm btn-ghost" data-remove-connector="${esc(t.id)}" ${state.busy ? 'disabled' : ''}>Remove connector</button>` : ''}
               ${t.id !== 'command' ? `
                 <button type="button" class="btn btn-sm" data-setup-agent-id="${esc(t.id)}" data-setup-agent-name="${esc(t.name)}" ${state.busy ? 'disabled' : ''}>
                   ${uiIcon('agent', 13)} Guided setup
@@ -1560,17 +1586,56 @@
         ` : ''}
         ${Array.isArray(t.children) && t.children.length ? `
           <div class="tool-children">
-            ${t.children.map(c => `
-              <label class="sub-item" style="cursor:pointer;">
-                <input type="checkbox" class="tool-checkbox" data-sub-parent="${esc(t.id)}" data-sub-id="${esc(c.id)}" ${c.enabled ? 'checked' : ''} />
-                <span>${esc(c.label)}</span>
-                ${c.detail ? `<span class="muted">· ${esc(c.detail)}</span>` : ''}
-              </label>
-            `).join('')}
+            ${renderSubItems(t)}
           </div>
         ` : ''}
         ${pickerOpen ? renderIconPicker(t.id, t.name) : ''}
       </div>
+    `
+  }
+
+  /** Connected accounts, grouped by service or by account. Filtering hides rows only; ticks are kept. */
+  function renderSubItems(t) {
+    if (!t.isAggregator) {
+      // Say where each comes from only when they differ.
+      const mixed = new Set(t.children.map(c => c.detail)).size > 1
+      return t.children.map(c => subItem(t, c, c.label, mixed ? c.detail : '')).join('')
+    }
+    const byAccount = state.subGroup === 'account'
+    const query = state.subQuery[t.id] || ''
+    const q = query.trim().toLowerCase()
+    const groups = new Map()
+    for (const c of t.children) {
+      if (q && !`${c.label} ${c.detail || ''}`.toLowerCase().includes(q)) continue
+      const head = (byAccount ? c.label : c.detail) || 'Other'
+      const key = head.toLowerCase()
+      if (!groups.has(key)) groups.set(key, { head, rows: [] })
+      groups.get(key).rows.push({ c, text: (byAccount ? c.detail : c.label) || c.label })
+    }
+    const seg = (value, text) => `<button type="button" data-sub-group="${value}" class="${state.subGroup === value ? 'active' : ''}" aria-pressed="${state.subGroup === value}">${text}</button>`
+    return `
+      <div class="search-wrap">
+        <span class="search-icon">${uiIcon('search', 13)}</span>
+        <input class="input" type="search" id="sub-search:${esc(t.id)}" data-sub-search="${esc(t.id)}" placeholder="Filter accounts or services" value="${esc(query)}" aria-label="Filter accounts or services" />
+      </div>
+      <div><div class="segmented">${seg('service', 'Service')}${seg('account', 'Account')}</div></div>
+      ${[...groups.keys()].sort().map(key => {
+        const g = groups.get(key)
+        return `
+          <div class="sub-group">${esc(g.head)} <span class="muted">(${g.rows.length})</span></div>
+          ${g.rows.sort((a, b) => a.text.localeCompare(b.text)).map(({ c, text }) => subItem(t, c, text)).join('')}
+        `
+      }).join('') || '<div class="muted text-xs">No account or service matches.</div>'}
+    `
+  }
+
+  function subItem(t, c, text, note) {
+    return `
+      <label class="sub-item" style="cursor:pointer;">
+        <input type="checkbox" class="tool-checkbox" data-sub-parent="${esc(t.id)}" data-sub-id="${esc(c.id)}" ${c.enabled ? 'checked' : ''} />
+        <span>${esc(text)}</span>
+        ${note ? `<span class="muted">· ${esc(note)}</span>` : ''}
+      </label>
     `
   }
 
@@ -1680,7 +1745,7 @@
       <div class="stack">
         <div class="row-between" style="align-items:flex-start;">
           <div>
-            <div class="section-heading">Built-in direct APIs (agent-agnostic)</div>
+            <div class="section-heading">Direct APIs (agent-agnostic)</div>
             <div class="muted text-xs">Direct Keychain / OAuth pollers — no AI tokens spent while checking. Click any row for setup.</div>
           </div>
           ${(() => {
@@ -1699,12 +1764,12 @@
         ` : `<div class="muted text-xs">No extra MCP servers detected in Orca.</div>`}
         <div style="margin-top:4px;">
           <button type="button" class="btn btn-sm" data-action="toggle-add-tool" aria-expanded="${state.showAddTool ? 'true' : 'false'}">
-            ${state.showAddTool ? 'Hide add tool & API key' : `${uiIcon('plus', 13)} Add tool or API key`}
+            ${state.showAddTool ? 'Hide' : `${uiIcon('plus', 13)} Add your own connector`}
           </button>
           ${state.showAddTool ? `
             <div class="add-tool-box">
               <div class="text-xs" style="line-height:1.45;">
-                <strong>Any tool with an API key (recommended):</strong> Save a key in macOS Keychain for any service — whether it is listed above or a separate tool you want agents to watch.
+                <strong>Any service with an API:</strong> give it a name, the address to watch and its key. Watches reads that address (read-only) and tells you when the answer changes. Keys stay in your macOS Keychain.
               </div>
               <div>
                 <label class="field-label" for="add-key-preset">Service</label>
@@ -1713,7 +1778,6 @@
                   <option value="COMPOSIO_CONSUMER_KEY" ${state.addKeyPreset === 'COMPOSIO_CONSUMER_KEY' ? 'selected' : ''}>Composio</option>
                   <option value="CLICKUP_API_TOKEN" ${state.addKeyPreset === 'CLICKUP_API_TOKEN' ? 'selected' : ''}>ClickUp</option>
                   <option value="QUO_API_KEY" ${state.addKeyPreset === 'QUO_API_KEY' ? 'selected' : ''}>Quo (OpenPhone)</option>
-                  <option value="CUBBY_READONLY_API_KEY" ${state.addKeyPreset === 'CUBBY_READONLY_API_KEY' ? 'selected' : ''}>Cubby (read-only)</option>
                 </select>
               </div>
               ${state.addKeyPreset === 'custom' ? `
@@ -1727,6 +1791,24 @@
                     <input class="input" id="custom-key-name" placeholder="LINEAR_API_KEY" value="${esc(state.customKeyName)}" />
                   </div>
                 </div>
+                <div>
+                  <label class="field-label" for="custom-url">API address to watch (leave empty to only save a key)</label>
+                  <input class="input mono" id="custom-url" placeholder="https://api.example.com/v1/tickets" value="${esc(state.customUrl)}" spellcheck="false" />
+                </div>
+                <div>
+                  <label class="field-label" for="custom-auth">How the key is sent</label>
+                  <select class="select" id="custom-auth">
+                    <option value="bearer" ${state.customAuth === 'bearer' ? 'selected' : ''}>Authorization: Bearer (most APIs)</option>
+                    <option value="raw" ${state.customAuth === 'raw' ? 'selected' : ''}>Authorization, key only</option>
+                    <option value="header" ${state.customAuth === 'header' ? 'selected' : ''}>A different header…</option>
+                  </select>
+                </div>
+                ${state.customAuth === 'header' ? `
+                  <div>
+                    <label class="field-label" for="custom-header">Header name</label>
+                    <input class="input mono" id="custom-header" placeholder="X-API-Key" value="${esc(state.customHeader)}" spellcheck="false" />
+                  </div>
+                ` : ''}
               ` : ''}
               <div>
                 <label class="field-label" for="custom-key-secret">API key</label>
@@ -1734,7 +1816,7 @@
               </div>
               <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:2px;">
                 <button type="button" class="btn btn-sm btn-primary" data-action="save-any-key" ${state.busy ? 'disabled' : ''}>
-                  Save API key in Keychain
+                  Save
                 </button>
                 <button type="button" class="btn btn-sm" data-setup-agent-id="add-new" data-setup-agent-name="new watch source" ${state.busy ? 'disabled' : ''}>
                   ${uiIcon('agent', 13)} Guided setup with agent
@@ -1995,6 +2077,12 @@
     const target = e.target.closest('button')
     if (!target) return
 
+    const removeId = target.getAttribute('data-remove-connector')
+    if (removeId) { void removeConnector(removeId); return }
+
+    const subGroup = target.getAttribute('data-sub-group')
+    if (subGroup) { state.subGroup = subGroup; render(); return }
+
     const openId = target.getAttribute('data-open-id')
     if (openId) { void openDetail(openId); return }
 
@@ -2250,9 +2338,13 @@
       }
       return
     }
+    if (el.id === 'custom-url') { state.customUrl = el.value; return }
+    if (el.id === 'custom-header') { state.customHeader = el.value; return }
     if (el.id === 'custom-key-name') { state.customKeyName = el.value; state.customKeyTouched = true; return }
     if (el.id === 'custom-key-secret') { state.customKeySecret = el.value; return }
     if (el.id === 'inline-key-secret') { state.keyPromptDraft = el.value; return }
+    const listId = el.getAttribute('data-sub-search')
+    if (listId) { state.subQuery[listId] = el.value; render(); return }
     if (el.id === 'abbr-search') { state.abbrSearch = el.value; render(); return }
     if (el.id === 'switch-search') { state.switchQuery = el.value; render(); return }
     if (el.id === 'abbr-new-long') { state.abbrNewLong = el.value; return }
@@ -2293,6 +2385,7 @@
       render()
       return
     }
+    if (el.id === 'custom-auth') { state.customAuth = el.value; render(); return }
     if (el.id === 'add-key-preset') { state.addKeyPreset = el.value; render(); return }
     if (el.id === 'abbr-csv-file' && el.files && el.files[0]) {
       const reader = new FileReader()
@@ -2320,8 +2413,12 @@
       const t = state.settings.tools.find(x => x.id === pid)
       const c = t && t.children && t.children.find(x => x.id === sid)
       if (c) {
-        c.enabled = el.checked
-        void persistToolsFromSettings()
+        // The same inbox is listed under Email and under Composio: keep them in step.
+        for (const tool of state.settings.tools) {
+          for (const other of tool.children || []) if (other.id === sid) other.enabled = el.checked
+        }
+        if (el.checked) t.enabled = true
+        void persistToolsFromSettings().then(render)
       }
       return
     }

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "watches",
   "name": "Watches",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "See everything your agents are waiting on: crisp summaries, customizable tool icons, MCP & Composio watch settings, primary+backup summary models, and guided card editing.",
   "engines": {
     "orca": ">=1.4.291"

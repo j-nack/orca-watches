@@ -1021,6 +1021,15 @@ class Slack(Source):
 COMMAND_TIMEOUT = 180
 
 
+def line_changes(title, old, new):
+    if new == old:
+        return []
+    import difflib
+    diff = [d for d in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+            if d[:1] in "+-" and not d.startswith(("+++", "---"))]
+    return capped([title] + [d[0] + " " + clip(d[1:], 300) for d in diff])
+
+
 class Command(Source):
     """target: cmd (argv list) and cwd. Runs a read-only command and fires when its stdout
     changes. A nonzero exit or a timeout is a failed read, never a change, so a sign-in
@@ -1049,14 +1058,142 @@ class Command(Source):
         return {"out": r.stdout.strip()}
 
     def changes(self, base, new):
-        if new["out"] == base["out"]:
-            return []
-        import difflib
-        diff = [d for d in difflib.unified_diff(base["out"].splitlines(), new["out"].splitlines(), lineterm="", n=0)
-                if d[:1] in "+-" and not d.startswith(("+++", "---"))]
-        return capped(["Command output changed (- before, + now):"] + [d[0] + " " + clip(d[1:], 300) for d in diff])
+        return line_changes("Command output changed (- before, + now):", base["out"], new["out"])
 
 
-SOURCES = {s.name: s for s in (Gmail, ClickUp, Sheets, Drive, Cubby, Quo, Slack, Command)}
+# --------------------------------------------------------------------------- custom API connectors
+# A connector the owner added in the panel: config.json "custom_apis" {slug: {name, url, key_name, header, prefix}}.
+API_MAX_BYTES = 2_000_000
+# Keys that belong to a built-in tool are never sent to an address the owner typed in.
+RESERVED_KEYS = ("CLICKUP_API_TOKEN", "QUO_API_KEY", "CUBBY_READONLY_API_KEY", "COMPOSIO_CONSUMER_KEY",
+                 "ALERT_BOT_TOKEN", "WATCH_SLACK_READ_TOKEN", "HEALTHCHECKS_IO_API_KEY")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the key to wherever it points."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def custom_apis():
+    c = local_config().get("custom_apis")
+    return c if isinstance(c, dict) else {}
+
+
+def _join(base, path):
+    """base address plus --path. The scheme and host always stay the base's."""
+    u = urllib.parse.urlparse(base)
+    extra, _, query = path.partition("?")
+    if extra:
+        u = u._replace(path=u.path.rstrip("/") + "/" + extra.lstrip("/"))
+    return urllib.parse.urlunparse(u._replace(query="&".join(q for q in (u.query, query) if q)))
+
+
+def _curl_get(url, headers):
+    """One GET with curl, for hosts this Mac's Python cannot do TLS with. No redirects are followed
+    (no -L), and the key goes in on stdin, never argv. Returns (status, body)."""
+    def q(text):
+        return text.replace("\\", "\\\\").replace('"', '\\"')
+    # globoff: brackets and braces in a query are sent as written, one request
+    cfg = [f'url = "{q(url)}"', "globoff", "silent", "show-error", "max-time = 30", f"max-filesize = {API_MAX_BYTES}",
+           'write-out = "\\n%{http_code}"'] + [f'header = "{q(k)}: {q(v)}"' for k, v in headers.items()]
+    try:
+        # -q first: a ~/.curlrc could turn on redirects, which would carry the key elsewhere
+        r = subprocess.run(["curl", "-q", "--config", "-"], input=("\n".join(cfg) + "\n").encode(),
+                           capture_output=True, timeout=40)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SourceError(f"curl could not run: {type(e).__name__}")
+    if r.returncode != 0:
+        raise SourceError(f"curl could not reach {urllib.parse.urlparse(url).netloc} (curl exit {r.returncode})")
+    body, _, code = r.stdout.rpartition(b"\n")
+    return int(code or 0), body
+
+
+class Api(Source):
+    """target: connector (a slug in custom_apis), optional path under its address, optional ignore_keys.
+    One read-only GET; fires when the answer changes."""
+    name = "api"
+
+    def conn(self):
+        c = custom_apis().get(self.target.get("connector"))
+        if not isinstance(c, dict):
+            raise SourceError(f"no custom connector named {self.target.get('connector')!r} "
+                              f"(there are: {', '.join(sorted(custom_apis())) or 'none'})")
+        return c
+
+    def what(self):
+        return f"{self.conn().get('name') or self.target['connector']} API {self.target.get('path') or ''}".strip()
+
+    def setup(self):
+        keys = self.target.get("ignore_keys") or []
+        if isinstance(keys, str):
+            keys = [k.strip() for k in keys.split(",") if k.strip()]
+        self.target["ignore_keys"] = keys
+        return self.target
+
+    def snapshot(self):
+        c = self.conn()
+        url = str(c.get("url") or "")
+        u = urllib.parse.urlparse(url)
+        local = u.hostname == "127.0.0.1"    # plain http only for a server on this Mac
+        if not u.hostname or "@" in u.netloc or not (u.scheme == "https" or (u.scheme == "http" and local)):
+            raise SourceError("the connector's address must start with https://")
+        path = self.target.get("path")
+        if path:
+            url = _join(url, path)
+        if any(ch <= " " or ch in '"\\' for ch in url):
+            raise SourceError("the address or --path has a space, quote, backslash or line break; encode it (%20)")
+        headers, key = {"Accept": "application/json", "User-Agent": "orca-watches"}, ""
+        name = c.get("key_name")
+        if name:
+            if name in RESERVED_KEYS:
+                raise SourceError(f"{name} belongs to a built-in tool and is not sent to a custom address")
+            key = keychain_get(name)
+            if not key:
+                raise SourceError(f"the key {name} is not saved on this Mac")
+            headers[c.get("header") or "Authorization"] = (c.get("prefix") or "") + key
+        def refused(code, body):
+            text = body[:2000].decode(errors="replace")
+            if key:
+                text = text.replace(key, "***")
+            return SourceError(f"HTTP {code} from {u.netloc}: {clip(text, 300)}")
+
+        try:
+            opener = urllib.request.build_opener(_NoRedirect)
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=30) as r:
+                raw = r.read(API_MAX_BYTES + 1)
+        except urllib.error.HTTPError as e:
+            raise refused(e.code, e.read(2000))
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+            reason = str(getattr(e, "reason", e))
+            if "SSL" not in reason and "TLS" not in reason:
+                raise SourceError(f"network error reaching {u.netloc}: {type(e).__name__}")
+            code, raw = _curl_get(url, headers)
+            if not 200 <= code < 300:
+                raise refused(code, raw)
+        if len(raw) > API_MAX_BYTES:
+            raise SourceError("the answer is over 2 MB; give a narrower --path")
+        text = raw.decode(errors="replace")
+        if key:
+            text = text.replace(key, "***")     # an answer that echoes the key must not be saved
+        ignore = set(self.target.get("ignore_keys") or [])
+
+        def strip(v):
+            if isinstance(v, dict):
+                return {k: strip(x) for k, x in v.items() if k not in ignore}
+            return [strip(x) for x in v] if isinstance(v, list) else v
+
+        try:
+            text = json.dumps(strip(json.loads(text)), indent=1, sort_keys=True)
+        except ValueError:
+            pass
+        return {"out": text.strip()}
+
+    def changes(self, base, new):
+        return line_changes("API answer changed (- before, + now):", base["out"], new["out"])
+
+
+SOURCES = {s.name: s for s in (Gmail, ClickUp, Sheets, Drive, Cubby, Quo, Slack, Command, Api)}
 
 import mcp_source  # noqa: E402,F401  registers "mcp" (any local connector) in SOURCES itself; last, as it imports this module

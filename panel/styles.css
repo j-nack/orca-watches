@@ -764,6 +764,12 @@ details.drawer[open] summary {
   font-size: 12px;
 }
 
+.sub-group {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 /* Icon picker drawer */
 .icon-picker {
   margin-top: 8px;

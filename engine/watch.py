@@ -30,6 +30,7 @@ Target flags per source
   clickup  --task ID                       [--rule any|status|comment] [--to STATUS]
   sheets   --spreadsheet ID [--range A1]   [--account EMAIL]
   drive    (--folder ID | --file ID)       [--account EMAIL]
+  api      --connector NAME [--path P] [--ignore-keys a,b]   (a custom API connector added in the panel)
   cubby    --kind lease|customer --id ID | --kind lead|task --id ID --facility FAC
            | --kind new-leads --facility FAC
   quo      --participant +1… [--inbox PN…] | --kind new-contacts --inbox PN…
@@ -94,7 +95,7 @@ PICKUP_FALLBACK_LINE = "Could not read your tools this time; this write-up uses 
 PICKUP_NOT_SET_UP_LINE = ("This write-up uses only the change itself; reading your tools from a closed session "
                           "is not set up yet.")
 DEFAULT_EVERY = {"gmail": 300, "clickup": 300, "sheets": 300, "drive": 300, "cubby": 600, "quo": 300, "slack": 300,
-                 "command": 900, "mcp": 300}
+                 "command": 900, "mcp": 300, "api": 300}
 
 
 def now():
@@ -535,6 +536,7 @@ TARGET_KEYS = {
     "slack": ("channel", "thread_ts"),
     "command": ("cmd",),
     "mcp": ("server", "tool", "args", "ignore_keys"),
+    "api": ("connector", "path", "ignore_keys"),
 }
 REQUIRED = {
     "gmail": lambda t: t.get("account") and (t.get("thread") or t.get("message")),
@@ -548,6 +550,7 @@ REQUIRED = {
     "slack": lambda t: t.get("channel"),
     "command": lambda t: t.get("cmd"),
     "mcp": lambda t: t.get("server") and t.get("tool"),
+    "api": lambda t: t.get("connector"),
 }
 
 
@@ -2315,6 +2318,8 @@ def cmd_check_sources(a):
         "slack": lambda: (lambda d: d if d.get("ok") else (_ for _ in ()).throw(S.SourceError(d.get("error"))))(
             S.http_json("https://slack.com/api/auth.test", headers=S.Slack({}).h())),
     }
+    if not S.read_env_value("CUBBY_READONLY_API_KEY") and not config().get("cubby_api_base"):
+        del checks["cubby"]     # not a tool this person uses
     bad = 0
     for name, fn in checks.items():
         try:
@@ -2330,6 +2335,12 @@ def cmd_check_sources(a):
         except S.SourceError as e:
             print(f"INFO  slack channel {ch}: {e}")
     print(f"{len(checks) - bad} of {len(checks)} tools readable")
+    for slug in sorted(S.custom_apis()):
+        try:
+            S.Api({"connector": slug}).snapshot()
+            print(f"PASS  custom connector {slug}")
+        except S.SourceError as e:
+            print(f"INFO  custom connector {slug}: {e}")
     import mcp_source           # connectors are listed for information; only the seven tools set the exit code
     lines = []
     cbad = mcp_source.check_lines(lambda x: (lines.append(x), print(x)), cwd=os.getcwd())
@@ -2431,7 +2442,7 @@ def main(argv=None):
     s.add_argument("--source", required=True, choices=sorted(S.SOURCES))
     for flag in ("account", "thread", "message", "task", "spreadsheet", "range", "folder", "file", "kind", "id",
                  "facility", "participant", "inbox", "channel", "thread-ts", "cmd",
-                 "server", "tool", "args", "ignore-keys"):
+                 "server", "tool", "args", "ignore-keys", "connector", "path"):
         s.add_argument("--" + flag, dest=flag.replace("-", "_"))
     s.add_argument("--rule", choices=("any", "status", "comment"))
     s.add_argument("--to")
