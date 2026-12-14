@@ -111,7 +111,8 @@ let last: Board = { rows: [], repos: [], iconOverrides: {}, enabledTools: [], re
 let lastJson = ''
 let cards = new Map<string, { card: string; pickup: string }>()
 let iconOverrides: Record<string, string> = {}
-let toolConfig: { enabledTools: string[]; enabledSubItems: Record<string, string[]> } = { enabledTools: [], enabledSubItems: {} }
+interface ToolConfig { enabledTools: string[]; enabledSubItems: Record<string, string[]>; hiddenTools?: string[] }
+let toolConfig: ToolConfig = { enabledTools: [], enabledSubItems: {} }
 interface CustomTool { id: string; name: string; keyName: string; url?: string; header?: string; prefix?: string }
 let customApiTools: CustomTool[] = []
 let seenChangedAt = 0
@@ -273,6 +274,70 @@ async function setting(orca: OrcaWorkerApi, key: string): Promise<unknown> {
   return safe(() => orca.settings.get(key), undefined, orca)
 }
 
+// ------------------------------------------------------------------------------- backup
+// Orca keeps a plugin's choices in its own folder. A copy goes to the watch folder, so a
+// reinstall (or a copy installed from another place) starts where the last one left off.
+
+const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden'] as const
+const SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat'] as const
+const backupPath = () => join(watchHome(), 'panel-settings.json')
+
+let backingUp: Promise<void> = Promise.resolve()
+/** One write at a time, so an older copy never lands after a newer one. */
+function backup(orca: OrcaWorkerApi): Promise<void> {
+  backingUp = backingUp.then(() => writeBackup(orca))
+  return backingUp
+}
+
+async function writeBackup(orca: OrcaWorkerApi): Promise<void> {
+  try {
+    const storage: Record<string, unknown> = {}
+    for (const k of BACKUP_STORAGE) {
+      const v = await orca.storage.get(k)
+      if (v !== undefined && v !== null) storage[k] = v
+    }
+    const settings: Record<string, string> = {}
+    for (const k of SETTING_KEYS) {
+      const v = await orca.settings.get(k)
+      if (typeof v === 'string' && v) settings[k] = v
+    }
+    if (!Object.keys(storage).length && !Object.keys(settings).length) return
+    try { mkdirSync(watchHome(), { recursive: true }) } catch { /* ignore */ }
+    await deps.writeText(backupPath(), JSON.stringify({ version: 1, storage, settings }, null, 2) + '\n')
+  } catch (err) {
+    orca.log(`could not back up the settings: ${String(err).slice(0, 160)}`)
+  }
+}
+
+/** Only into an install that has made no choice of its own yet. */
+/** True while the backup is being written into Orca: those are not the person's own changes. */
+let restoring = false
+async function restoreBackup(orca: OrcaWorkerApi): Promise<void> {
+  try {
+    for (const k of BACKUP_STORAGE) {
+      const v = await orca.storage.get(k)
+      if (v !== undefined && v !== null) return
+    }
+    const raw = await deps.readText(backupPath())
+    if (!raw) return
+    const saved = JSON.parse(raw) as { storage?: Record<string, unknown>; settings?: Record<string, unknown> }
+    restoring = true
+    for (const k of BACKUP_STORAGE) {
+      const v = saved.storage?.[k]
+      if (v !== undefined && v !== null) await orca.storage.set(k, v as never)
+    }
+    for (const k of SETTING_KEYS) {
+      const v = saved.settings?.[k]
+      if (typeof v === 'string' && v) await orca.settings.set(k, v)
+    }
+    orca.log('settings restored from the backup in the watch folder')
+  } catch (err) {
+    orca.log(`could not restore the settings backup: ${String(err).slice(0, 160)}`)
+  } finally {
+    restoring = false
+  }
+}
+
 async function loadSummaryState(orca: OrcaWorkerApi): Promise<void> {
   const v = await safe(() => orca.storage.get('summaries'), null, orca)
   sums = v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as Stored) : {}
@@ -284,8 +349,9 @@ async function loadSummaryState(orca: OrcaWorkerApi): Promise<void> {
   iconOverrides = ic && typeof ic === 'object' && !Array.isArray(ic) ? (ic as Record<string, string>) : {}
   const tc = await safe(() => orca.storage.get('toolConfig'), null, orca)
   if (tc && typeof tc === 'object' && !Array.isArray(tc)) {
-    const raw = tc as { enabledTools?: unknown; enabledSubItems?: unknown }
+    const raw = tc as { enabledTools?: unknown; enabledSubItems?: unknown; hiddenTools?: unknown }
     toolConfig = {
+      hiddenTools: Array.isArray(raw.hiddenTools) ? raw.hiddenTools.filter((x): x is string => typeof x === 'string') : [],
       enabledTools: Array.isArray(raw.enabledTools) ? raw.enabledTools.filter((x): x is string => typeof x === 'string') : [],
       enabledSubItems: raw.enabledSubItems && typeof raw.enabledSubItems === 'object' && !Array.isArray(raw.enabledSubItems)
         ? (raw.enabledSubItems as Record<string, string[]>)
@@ -646,7 +712,8 @@ interface BuiltinToolSpec {
   id: string
   name: string
   keyName?: string
-  needsGoogle?: boolean
+  /** Ready through a saved Google sign-in that serves this. */
+  needsGoogle?: 'gmail' | 'drive' | 'chat'
   description: string
   setupHint: string
 }
@@ -655,9 +722,9 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
   {
     id: 'gmail',
     name: 'Email',
-    needsGoogle: true,
-    description: 'Watches Gmail threads for replies (including helpdesk split-thread replies) without spending model tokens.',
-    setupHint: 'Use whichever you have: sign in directly with Google (a saved login in ~/.config/workspace-mcp/credentials/), or connect Gmail in Composio and save your Composio key.',
+    needsGoogle: 'gmail',
+    description: 'Watches email for a reply in a thread, or any new mail from a person, without spending model tokens.',
+    setupHint: 'Add an inbox below with an app password or through Apple Mail. A saved Google sign-in or Gmail connected in Composio also works.',
   },
   {
     id: 'clickup',
@@ -689,16 +756,23 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
   {
     id: 'sheets',
     name: 'Google Sheets',
-    needsGoogle: true,
+    needsGoogle: 'drive',
     description: 'Watches a Google Sheet (or cell range) for edits made by teammates.',
-    setupHint: 'Uses your saved local Google OAuth login (~/.config/workspace-mcp/credentials/).',
+    setupHint: 'Uses a Google sign-in already saved on this Mac, such as the one from a Google Workspace MCP server.',
   },
   {
     id: 'drive',
     name: 'Google Drive',
-    needsGoogle: true,
+    needsGoogle: 'drive',
     description: 'Watches a Google Drive folder for newly uploaded files or a single file for revisions.',
-    setupHint: 'Uses your saved local Google OAuth login (~/.config/workspace-mcp/credentials/).',
+    setupHint: 'Uses a Google sign-in already saved on this Mac, such as the one from a Google Workspace MCP server.',
+  },
+  {
+    id: 'gchat',
+    name: 'Google Chat',
+    needsGoogle: 'chat',
+    description: 'Watches a Google Chat space, direct message or thread for replies (ignoring your own and bot messages by default).',
+    setupHint: 'Uses a Google sign-in with Chat access already saved on this Mac, such as the one from a Google Workspace MCP server.',
   },
   {
     id: 'command',
@@ -784,18 +858,30 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
 
   // Cubby is one company's tool: listed only where it is already set up.
   const showCubby = parsedSetup.savedKeys.has('CUBBY_READONLY_API_KEY') || !!(await readWatchConfig())?.cubby_api_base
-  const builtins = BUILTIN_TOOLS.filter(t => t.id !== 'cubby' || showCubby)
+  // Quo too: only for someone with a key or a Quo connection. Anyone can still add its key under "Add key".
+  const showQuo = parsedSetup.savedKeys.has('QUO_API_KEY')
+    || composioConnections.some(c => c.toolkit === 'openphone' || c.toolkit === 'quo')
+    || mcpServers.some(s => matchBuiltinForMcp(String(s.name || s.id || '')) === 'quo')
+  // Google sign-ins by what they were granted: a Drive-only one must not show as an inbox.
+  const google = parsedSetup.googleServices
+    ?? { gmail: parsedSetup.googleAccounts, drive: parsedSetup.googleAccounts, chat: [] as string[] }
+  // Chat only for someone with a sign-in that can read it.
+  const builtins = BUILTIN_TOOLS.filter(t => (t.id !== 'cubby' || showCubby) && (t.id !== 'quo' || showQuo)
+    && (t.id !== 'gchat' || google.chat.length > 0))
 
-  const directInboxes = parsedSetup.googleAccounts.map(e => e.toLowerCase())
+  const directInboxes = google.gmail.map(e => e.toLowerCase())
   const composioGmail = [...new Set([
     ...composioConnections.filter(c => c.toolkit === 'gmail').map(c => c.account.toLowerCase()),
     ...composioInboxes,
   ])]
-  const inboxes: ToolSubItem[] = [...new Set([...directInboxes, ...composioGmail])].sort().map(email => ({
+  const added = mailAccounts(await readWatchConfig())
+  const inboxes: ToolSubItem[] = [...new Set([...Object.keys(added), ...directInboxes, ...composioGmail])].sort().map(email => ({
     id: `inbox:${email}`,
     label: email,
-    detail: directInboxes.includes(email) ? 'Google sign-in' : 'Composio',
+    detail: added[email] ? (added[email].via === 'apple-mail' ? 'Apple Mail' : 'App password')
+      : directInboxes.includes(email) ? 'Google sign-in' : 'Composio',
     enabled: savedInboxes.has(`inbox:${email}`),
+    ...(added[email] ? { removable: true } : {}),
   }))
 
   // Map Orca MCP servers that correspond to built-in pollers so we annotate instead of duplicating.
@@ -825,14 +911,17 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
         ? (orcaMatch ? 'Key saved · connected in Orca' : 'Key saved')
         : (orcaMatch ? 'Connected in Orca · needs watch key' : 'Needs API key')
     } else if (bt.needsGoogle) {
-      const hasGoogle = parsedSetup.googleAccounts.length > 0
-      const viaComposio = bt.id === 'gmail' ? composioGmail.filter(e => !directInboxes.includes(e)).length : 0
-      ready = hasGoogle || viaComposio > 0
+      const signIns = google[bt.needsGoogle].length
+      const hasGoogle = signIns > 0
+      const viaComposio = bt.id === 'gmail' ? composioGmail.filter(e => !directInboxes.includes(e) && !added[e]).length : 0
+      const own = bt.id === 'gmail' ? Object.keys(added).length : 0
+      ready = hasGoogle || viaComposio > 0 || own > 0
       const parts = [
-        hasGoogle ? `${directInboxes.length} Google sign-in${directInboxes.length === 1 ? '' : 's'}` : '',
+        own ? `${own} added inbox${own === 1 ? '' : 'es'}` : '',
+        hasGoogle ? `${signIns} Google sign-in${signIns === 1 ? '' : 's'}` : '',
         viaComposio ? `${viaComposio} Composio inbox${viaComposio === 1 ? '' : 'es'}` : '',
       ].filter(Boolean)
-      note = ready ? parts.join(' · ') : (bt.id === 'gmail' ? 'Needs Google sign-in or Composio' : 'Needs Google sign-in')
+      note = ready ? parts.join(' · ') : (bt.id === 'gmail' ? 'Add an inbox' : 'Needs Google sign-in')
     } else if (bt.id === 'slack') {
       ready = parsedSetup.savedKeys.has('WATCH_SLACK_READ_TOKEN') || parsedSetup.savedKeys.has('ALERT_BOT_TOKEN')
       note = ready ? (orcaMatch ? 'Key saved · connected in Orca' : 'Key saved') : (orcaMatch ? 'Connected in Orca · needs watch key' : 'Needs a Slack key')
@@ -944,6 +1033,9 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
       ...(ct.keyName ? { keyName: ct.keyName, hasKey: true } : {}),
     })
   }
+
+  const hidden = new Set(toolConfig.hiddenTools ?? [])
+  for (const t of tools) t.hidden = hidden.has(t.id)
 
   // Set-up tools first; the order within each group is unchanged.
   tools.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status])
@@ -1128,6 +1220,7 @@ async function saveTools(
   toolConfig = {
     enabledTools: [...new Set(input.enabledTools.filter(Boolean))],
     enabledSubItems: input.enabledSubItems ?? {},
+    hiddenTools: toolConfig.hiddenTools ?? [],
   }
   await orca.storage.set('toolConfig', toolConfig as never)
 
@@ -1258,6 +1351,110 @@ async function setupCustomKeyInternal(
     await orca.storage.set('customApiTools', customApiTools as never)
   }
   return saved
+}
+
+/** Put a tool away, or bring it back. Putting it away unticks it. */
+async function setHidden(orca: OrcaWorkerApi, input: { id: string; hidden: boolean }): Promise<Outcome> {
+  const id = String(input.id || '')
+  if (!id) return { ok: false, message: 'Missing tool.' }
+  const rest = (toolConfig.hiddenTools ?? []).filter(x => x !== id)
+  const enabledSubItems = { ...toolConfig.enabledSubItems }
+  if (input.hidden) delete enabledSubItems[id]
+  await saveTools(orca, {
+    enabledTools: input.hidden ? toolConfig.enabledTools.filter(x => x !== id) : toolConfig.enabledTools,
+    enabledSubItems,
+  })
+  toolConfig = { ...toolConfig, hiddenTools: input.hidden ? [...rest, id] : rest }
+  await orca.storage.set('toolConfig', toolConfig as never)
+  return { ok: true, message: input.hidden ? 'Hidden. It is under "Hidden" at the bottom.' : 'Shown again.' }
+}
+
+// ------------------------------------------------------------------------------- inboxes
+
+interface MailAccount { via: 'imap' | 'apple-mail'; host?: string; port?: number }
+
+function mailAccounts(cfg: Record<string, unknown> | null): Record<string, MailAccount> {
+  const found = cfg?.mail_accounts
+  return found && typeof found === 'object' && !Array.isArray(found) ? (found as Record<string, MailAccount>) : {}
+}
+
+// No quotes, spaces or shell characters: the address is part of a Keychain item name.
+const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/
+const IMAP_HOSTS: Record<string, string> = {
+  'gmail.com': 'imap.gmail.com', 'googlemail.com': 'imap.gmail.com',
+  'icloud.com': 'imap.mail.me.com', 'me.com': 'imap.mail.me.com', 'mac.com': 'imap.mail.me.com',
+  'yahoo.com': 'imap.mail.yahoo.com', 'fastmail.com': 'imap.fastmail.com', 'zoho.com': 'imap.zoho.com', 'aol.com': 'imap.aol.com',
+}
+const NO_APP_PASSWORD = /(^|\.)(outlook\.com|hotmail\.com|live\.com|msn\.com|office365\.com|outlook\.office\.com)$/
+const passwordName = (address: string, host: string) => `mail:${address}:${host}`
+
+async function forgetPassword(address: string, host: string): Promise<void> {
+  for (const service of ['orca-watches', 'vaulta-watch']) {
+    await deps.run(['/usr/bin/security', 'delete-generic-password', '-s', service, '-a', passwordName(address, host)], 15_000).catch(() => undefined)
+  }
+}
+
+async function addMailbox(input: { address: string; via: string; host?: string; secret?: string }): Promise<Outcome> {
+  const address = String(input.address || '').trim().toLowerCase()
+  if (!EMAIL_RE.test(address)) return { ok: false, message: 'Enter a full email address.' }
+  if (!(await readWatchConfig())) return { ok: false, message: 'The watcher config file is damaged, so nothing was saved.' }
+
+  let entry: MailAccount = { via: 'apple-mail' }
+  let secret = ''
+  if (input.via === 'imap') {
+    const domain = address.split('@')[1]
+    const server = String(input.host || '').trim().toLowerCase() || IMAP_HOSTS[domain] || ''
+    if (NO_APP_PASSWORD.test(domain) || NO_APP_PASSWORD.test(server)) {
+      return { ok: false, message: 'Microsoft no longer takes app passwords for this. Add the inbox through Apple Mail instead.' }
+    }
+    if (!server) return { ok: false, message: `Enter the mail server for ${domain}, such as imap.gmail.com for a Google work account.` }
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(server)) return { ok: false, message: 'That mail server name is not valid.' }
+    secret = String(input.secret || '').trim()
+    // Google shows its app passwords in groups of four.
+    if (server === 'imap.gmail.com') secret = secret.replace(/\s+/g, '')
+    if (!secret) return { ok: false, message: 'Paste the app password.' }
+    entry = { via: 'imap', host: server, port: 993 }
+  }
+
+  // Try it before saving anything, so a typo cannot break an inbox that works. The password goes on stdin.
+  const how = entry.host ? ['--host', entry.host] : ['--apple-mail']
+  const test = await deps.run(['/usr/bin/python3', setupScript(), 'setup', 'mail-test', address, ...how], 150_000, entry.host ? { input: secret } : undefined)
+  if (test.code !== 0) {
+    return { ok: false, message: firstLine(test.stdout || test.stderr).replace(/^FAIL\s+/, '') || 'Could not sign in to that inbox.' }
+  }
+
+  const before = mailAccounts(await readWatchConfig())[address]
+  if (entry.host) {
+    const saved = await saveKeyToKeychain(passwordName(address, entry.host), secret, `App password for ${address}`)
+    if (!saved.ok) return saved
+  }
+  const written = await updateWatchConfig(cfg => {
+    cfg.mail_accounts = { ...mailAccounts(cfg), [address]: entry }
+  })
+  if (!written) return { ok: false, message: 'The watcher config file is damaged, so nothing was saved.' }
+  if (before?.host && before.host !== entry.host) await forgetPassword(address, before.host)
+  return { ok: true, message: `Added ${address}. If the watcher was installed before this version, press Reinstall / restart.` }
+}
+
+async function removeMailbox(input: { address: string }): Promise<Outcome> {
+  const address = String(input.address || '').trim().toLowerCase()
+  const was = mailAccounts(await readWatchConfig())[address]
+  if (!was) return { ok: false, message: 'That inbox is not there.' }
+  const done = await updateWatchConfig(cfg => {
+    const all = { ...mailAccounts(cfg) }
+    delete all[address]
+    cfg.mail_accounts = all
+  })
+  if (!done) return { ok: false, message: 'The watcher config file is damaged, so nothing was removed.' }
+  if (was.host) await forgetPassword(address, was.host)
+  return { ok: true, message: `Removed ${address}.` }
+}
+
+async function listMailAccounts(): Promise<Outcome & { addresses: string[] }> {
+  const out = await deps.run(['/usr/bin/python3', setupScript(), 'setup', 'mail-accounts'], 150_000)
+  if (out.code !== 0) return { ok: false, message: firstLine(out.stdout || out.stderr).replace(/^FAIL\s+/, ''), addresses: [] }
+  const addresses = out.stdout.split('\n').map(s => s.trim().toLowerCase()).filter(s => EMAIL_RE.test(s))
+  return { ok: true, message: addresses.length ? 'Read the accounts from Mail.' : 'Mail has no accounts.', addresses }
 }
 
 /** Change config.json without losing what else is in it. False when the file cannot be read as JSON. */
@@ -1677,6 +1874,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   generation++
   orca.panels.handle('watches.list', async input => (input?.fresh || !last.readAt ? refresh(orca, true) : last))
   orca.panels.handle('watches.detail', async ({ id }) => detail(id))
+  /** Do it, then copy the choices to the backup. */
+  const kept = async <T>(work: () => Promise<T>): Promise<T> => {
+    await ready
+    const out = await work()
+    await backup(orca)
+    return out
+  }
   orca.panels.handle('watches.stop', async ({ id }) => {
     const o = await stop(id)
     await refresh(orca, true)
@@ -1685,15 +1889,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.open', async ({ id }) => open(orca, id))
   orca.panels.handle('watches.saveCard', async ({ id, text }) => saveCard(id, text))
   orca.panels.handle('watches.revise', async ({ id }) => revise(orca, id))
-  orca.panels.handle('watches.rename', async ({ id, title }) => rename(orca, id, title))
+  orca.panels.handle('watches.rename', async ({ id, title }) => kept(() => rename(orca, id, title)))
   orca.panels.handle('watches.getSettings', async () => getSettings(orca))
-  orca.panels.handle('watches.saveSettings', async patch => saveSettings(orca, patch))
-  orca.panels.handle('watches.saveTools', async input => { await ready; return saveTools(orca, input) })
-  orca.panels.handle('watches.setIcon', async input => setIcon(orca, input))
+  orca.panels.handle('watches.saveSettings', async patch => kept(() => saveSettings(orca, patch)))
+  orca.panels.handle('watches.saveTools', async input => kept(() => saveTools(orca, input)))
+  orca.panels.handle('watches.setHidden', async input => kept(() => setHidden(orca, input)))
+  orca.panels.handle('watches.addMailbox', async input => { await ready; return addMailbox(input) })
+  orca.panels.handle('watches.removeMailbox', async input => { await ready; return removeMailbox(input) })
+  orca.panels.handle('watches.listMailAccounts', async () => listMailAccounts())
+  orca.panels.handle('watches.setIcon', async input => kept(() => setIcon(orca, input)))
   orca.panels.handle('watches.setupKey', async input => { await ready; return setupKey(input) })
-  orca.panels.handle('watches.setupCustomKey', async input => { await ready; return setupCustomKeyInternal(orca, input.toolName, input.keyName, input.secret) })
-  orca.panels.handle('watches.saveConnector', async input => { await ready; return saveConnector(orca, input) })
-  orca.panels.handle('watches.removeConnector', async input => { await ready; return removeConnector(orca, input) })
+  orca.panels.handle('watches.setupCustomKey', async input => kept(() => setupCustomKeyInternal(orca, input.toolName, input.keyName, input.secret)))
+  orca.panels.handle('watches.saveConnector', async input => kept(() => saveConnector(orca, input)))
+  orca.panels.handle('watches.removeConnector', async input => kept(() => removeConnector(orca, input)))
   orca.panels.handle('watches.setupWithAgent', async input => setupWithAgent(orca, input))
   orca.panels.handle('watches.installDaemon', async () => installDaemon(orca))
   orca.panels.handle('watches.checkSources', async () => checkSources())
@@ -1707,10 +1915,15 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // The hidden list lives in storage; the status bar count leaves hidden watches out.
   orca.storage.onDidChange?.(({ key }) => {
-    if (key === 'hidden') void statusBar(orca, last)
+    if (key === 'hidden') {
+      void statusBar(orca, last)
+      void ready.then(() => backup(orca))
+    }
   })
 
   orca.settings.onDidChange?.(({ key }) => {
+    if (restoring) return
+    void ready.then(() => backup(orca))
     if (key === 'statusBarTone' || key === 'statusBarFormat') {
       void statusBar(orca, last)
       return
@@ -1723,7 +1936,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  ready = loadSummaryState(orca)
+  ready = restoreBackup(orca).then(() => loadSummaryState(orca))
+  // An install with choices but no backup yet gets one now.
+  void ready.then(async () => { if (!(await deps.readText(backupPath()))) await backup(orca) })
   void refresh(orca, true)
   // Posts every tick, changed or not, so the panel's "checked 5m ago" times stay current.
   timer = setInterval(() => void refresh(orca, true), REFRESH_MS)

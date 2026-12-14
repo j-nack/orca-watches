@@ -26,7 +26,7 @@ Commands
   setup-health       create the healthchecks.io check the sweep pings
 
 Target flags per source
-  gmail    --account EMAIL (--thread ID | --message ID)
+  gmail    --account EMAIL (--thread ID | --message ID | --from ADDRESS)
   clickup  --task ID                       [--rule any|status|comment] [--to STATUS]
   sheets   --spreadsheet ID [--range A1]   [--account EMAIL]
   drive    (--folder ID | --file ID)       [--account EMAIL]
@@ -35,6 +35,7 @@ Target flags per source
            | --kind new-leads --facility FAC
   quo      --participant +1… [--inbox PN…] | --kind new-contacts --inbox PN…
   slack    --channel ID [--thread-ts TS]
+  gchat    --space ID [--thread ID] [--account EMAIL]
   command  --cmd '["/abs/script", "--flag"]'
   mcp      --server NAME --tool TOOL [--args JSON] [--ignore-keys k1,k2]   (a connector on this Mac)
 
@@ -78,7 +79,7 @@ STABLE_DIR = os.path.join(HOME, "bin")
 STABLE_SCRIPT = os.path.join(STABLE_DIR, "watch.py")
 # Everything the always-on job reads from its own folder: the scripts and pickup_tools.json.
 # watch.py goes last, so a sweep starting mid-upgrade never imports a new watch.py beside an old sources.py.
-STABLE_FILES = ("sources.py", "mcp_source.py", "setup_keys.py", "pickup_tools.json", "imessage.applescript", "watch.py")
+STABLE_FILES = ("sources.py", "mailboxes.py", "mcp_source.py", "setup_keys.py", "pickup_tools.json", "imessage.applescript", "watch.py")
 SLACK_NAME, SLACK_ICON = "Watch", ":eyes:"
 ALERTS_CHANNEL = ""   # set alerts_channel in config.json (never hardcoded for public installs)
 FAILS_BEFORE_BROKEN = 6          # consecutive failed checks (~30 min at 5-min checks)
@@ -94,7 +95,7 @@ NO_TOOLS_MARK = "NO_TOOLS_LOADED"
 PICKUP_FALLBACK_LINE = "Could not read your tools this time; this write-up uses only the change itself."
 PICKUP_NOT_SET_UP_LINE = ("This write-up uses only the change itself; reading your tools from a closed session "
                           "is not set up yet.")
-DEFAULT_EVERY = {"gmail": 300, "clickup": 300, "sheets": 300, "drive": 300, "cubby": 600, "quo": 300, "slack": 300,
+DEFAULT_EVERY = {"gmail": 300, "clickup": 300, "sheets": 300, "drive": 300, "cubby": 600, "quo": 300, "slack": 300, "gchat": 300,
                  "command": 900, "mcp": 300, "api": 300}
 
 
@@ -527,19 +528,20 @@ def cmd_notify(a, dm=None):
 
 # --------------------------------------------------------------------------- start / wait
 TARGET_KEYS = {
-    "gmail": ("account", "thread", "message"),
+    "gmail": ("account", "thread", "message", "from"),
     "clickup": ("task",),
     "sheets": ("spreadsheet", "range", "account"),
     "drive": ("folder", "file", "account"),
     "cubby": ("kind", "id", "facility"),
     "quo": ("participant", "inbox", "kind"),
     "slack": ("channel", "thread_ts"),
+    "gchat": ("space", "thread", "account"),
     "command": ("cmd",),
     "mcp": ("server", "tool", "args", "ignore_keys"),
     "api": ("connector", "path", "ignore_keys"),
 }
 REQUIRED = {
-    "gmail": lambda t: t.get("account") and (t.get("thread") or t.get("message")),
+    "gmail": lambda t: t.get("account") and (t.get("thread") or t.get("message") or t.get("from")),
     "clickup": lambda t: t.get("task"),
     "sheets": lambda t: t.get("spreadsheet"),
     "drive": lambda t: bool(t.get("folder")) != bool(t.get("file")),
@@ -548,6 +550,7 @@ REQUIRED = {
     or (t.get("kind") == "new-leads" and t.get("facility")),
     "quo": lambda t: t.get("participant") or (t.get("kind") == "new-contacts" and t.get("inbox")),
     "slack": lambda t: t.get("channel"),
+    "gchat": lambda t: t.get("space"),
     "command": lambda t: t.get("cmd"),
     "mcp": lambda t: t.get("server") and t.get("tool"),
     "api": lambda t: t.get("connector"),
@@ -2306,13 +2309,20 @@ def check_sheets():
     raise S.SourceError("add a Google Sheets watch for a spreadsheet you can read, then test again")
 
 
+def check_chat(address):
+    lg = S.GoogleLogin(address, "chat")
+    if address in S.google_logins("chat-list"):
+        return lg.get(S.CHAT + "/spaces?pageSize=1")
+    return lg.token()            # messages only: nothing can be listed, so prove the sign-in still works
+
+
 def cmd_check_sources(a):
     """Read-only: one cheap authenticated call per tool. PASS means the key or login works."""
     checks = {
-        "gmail": lambda: S.mailbox(S.default_google()).probe(),
+        "gmail": lambda: S.mailbox(S.default_google("gmail")).probe(),
         "clickup": lambda: S.ClickUp({}).me(),
         "sheets": check_sheets,
-        "drive": lambda: S.GoogleLogin(S.default_google()).get(S.DRIVE + "?pageSize=1&fields=files(id)"),
+        "drive": lambda: S.GoogleLogin(S.default_google("drive"), "drive").get(S.DRIVE + "?pageSize=1&fields=files(id)"),
         "cubby": lambda: S.Cubby({}).search("organizations", {}),
         "quo": lambda: S.http_json(f"{S.QUO}/phone-numbers", headers=S.Quo({}).h()),
         "slack": lambda: (lambda d: d if d.get("ok") else (_ for _ in ()).throw(S.SourceError(d.get("error"))))(
@@ -2320,6 +2330,18 @@ def cmd_check_sources(a):
     }
     if not S.read_env_value("CUBBY_READONLY_API_KEY") and not config().get("cubby_api_base"):
         del checks["cubby"]     # not a tool this person uses
+    if not S.read_env_value("QUO_API_KEY"):
+        del checks["quo"]
+    for address in sorted(S.google_logins("chat")):
+        checks[f"gchat {address}"] = lambda a=address: check_chat(a)
+    added = S.mail_accounts()
+    for address in sorted(added):
+        checks[f"email {address}"] = lambda a=address: S.mailbox(a).probe()
+    if added:
+        try:
+            S.default_google("gmail")
+        except S.SourceError:
+            del checks["gmail"]     # nothing to probe by default: the added inboxes are checked by name
     bad = 0
     for name, fn in checks.items():
         try:
@@ -2442,7 +2464,7 @@ def main(argv=None):
     s.add_argument("--source", required=True, choices=sorted(S.SOURCES))
     for flag in ("account", "thread", "message", "task", "spreadsheet", "range", "folder", "file", "kind", "id",
                  "facility", "participant", "inbox", "channel", "thread-ts", "cmd",
-                 "server", "tool", "args", "ignore-keys", "connector", "path"):
+                 "server", "tool", "args", "ignore-keys", "connector", "path", "from", "space"):
         s.add_argument("--" + flag, dest=flag.replace("-", "_"))
     s.add_argument("--rule", choices=("any", "status", "comment"))
     s.add_argument("--to")
@@ -2498,6 +2520,11 @@ def main(argv=None):
     ssub.add_parser("inboxes")
     sc = ssub.add_parser("connections")
     sc.add_argument("--json", dest="as_json", action="store_true")
+    st_ = ssub.add_parser("mail-test", help="sign in to an added inbox, read nothing")
+    st_.add_argument("address")
+    st_.add_argument("--host", help="try an app password, read on stdin, against this server")
+    st_.add_argument("--apple-mail", dest="apple_mail", action="store_true")
+    ssub.add_parser("mail-accounts", help="the addresses Apple Mail has")
     sa = ssub.add_parser("ask")
     sa.add_argument("key_name")
     sm = ssub.add_parser("me")

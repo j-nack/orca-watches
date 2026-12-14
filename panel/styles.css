@@ -1173,3 +1173,12 @@ details.drawer[open] summary {
 .swatch-danger {
   background: var(--orca-danger, #ef4444);
 }
+
+.tool-hide {
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+.tool-hide:hover,
+.tool-hide:focus-visible {
+  opacity: 1;
+}

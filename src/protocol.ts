@@ -4,6 +4,8 @@ export type Bucket = 'waiting' | 'changed' | 'ended'
 export type ToolStatus = 'ready' | 'needs-setup' | 'local-mcp' | 'online-only'
 
 export interface ToolSubItem {
+  /** An inbox added here: it can be removed. */
+  removable?: boolean
   id: string
   label: string
   enabled: boolean
@@ -22,6 +24,8 @@ export interface WatchToolItem {
   children?: ToolSubItem[]
   /** A connector the user added; it can be removed. */
   custom?: boolean
+  /** Put away by the user: listed under "Hidden". */
+  hidden?: boolean
   /** Plain-English description of what this tool watches (shown when expanded). */
   description?: string
   /** How to configure or obtain credentials for this tool. */
@@ -201,6 +205,22 @@ declare module 'orca' {
     }
     'watches.removeConnector': {
       input: { id: string }
+      output: Outcome
+    }
+    'watches.addMailbox': {
+      input: { address: string; via: 'imap' | 'apple-mail'; host?: string; secret?: string }
+      output: Outcome
+    }
+    'watches.removeMailbox': {
+      input: { address: string }
+      output: Outcome
+    }
+    'watches.listMailAccounts': {
+      input: Record<string, never>
+      output: Outcome & { addresses: string[] }
+    }
+    'watches.setHidden': {
+      input: { id: string; hidden: boolean }
       output: Outcome
     }
     'watches.setupWithAgent': {

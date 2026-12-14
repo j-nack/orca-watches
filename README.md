@@ -16,7 +16,16 @@ In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter 
 
 Open the Watches panel and choose **Settings → Install & start watcher**. Enable the tools you want to watch. For an API key, open the tool’s setup, choose **Save API key**, paste the key into the password field, and click **Save** to store it in macOS Keychain.
 
-For direct Google access, Watches uses an existing local Google OAuth credential profile. Composio is another option for Gmail. Testing the Sheets connection uses a spreadsheet from one of your existing Sheets watches. The optional Cubby integration needs a read-only API key and the API address provided by Cubby. Set the address as `cubby_api_base` in `~/.watch/config.json`.
+Email needs no Composio. In Settings, open **Email** and press **Add an inbox**:
+
+- **App password** (Gmail, iCloud, Yahoo, Fastmail, Zoho, your own IMAP server). Make one with your email provider; it is kept in macOS Keychain. Microsoft 365 and Outlook.com do not allow this.
+- **Apple Mail on this Mac**, for any account Mail already has, Microsoft 365 included. Mail must be open, and macOS asks once to let Watches control it.
+
+A saved Google sign-in with Gmail access and Gmail connected in Composio also still work. A watch can wait for a reply in a thread (`--account you@x.com --message <Message-ID>`) or for any new mail from a person (`--account you@x.com --from ann@vendor.com`, or `@vendor.com`).
+
+**Google sign-ins already on this Mac** are reused, including the one a Google Workspace MCP server saved (`~/.google_workspace_mcp/credentials/`). Watches reads Google directly, without starting the server or a model, and offers only what the sign-in was granted: Gmail, Sheets, Drive, and **Google Chat** (replies in a space, direct message or thread).
+
+Press **Hide** on any tool you do not use; it moves to **Hidden** at the bottom. Your choices are also copied to `panel-settings.json` in the watch folder, so a reinstall starts where you left off. Testing the Sheets connection uses a spreadsheet from one of your existing Sheets watches. The optional Cubby integration needs a read-only API key and the API address provided by Cubby. Set the address as `cubby_api_base` in `~/.watch/config.json`.
 
 The watcher checks every five minutes while your Mac is awake. If you configure Healthchecks.io, choose an alert destination you monitor. When it reports a missed check-in, check that the Mac is awake and the watcher is running, then run **Test all sources** in Watches settings.
 
@@ -37,7 +46,7 @@ The watcher checks every five minutes while your Mac is awake. If you configure 
 ## Known limitations
 
 - **Read-only connector cross-checks in closed-session write-ups:** When a watch fires while its session is closed, Claude CLI can cross-check your read-only MCP connectors (`pickup_tools.json`) during the write-up. Non-Claude CLIs (Codex, Gemini, OpenCode, Grok) run in read-only mode using the watch card and detected change without MCP connector cross-checks until those CLIs expose matching read-only connector allowlists.
-- **Background MCP polling:** Direct API pollers (Email, ClickUp, Quo, Slack, Sheets, Drive, Composio, and your own API connectors) are 100% agent-agnostic and spend zero AI tokens. Generic `--source mcp` background polling currently reads local `stdio` servers from `~/.claude.json` / `.mcp.json`.
+- **Background MCP polling:** Direct API pollers (Email, ClickUp, Quo, Slack, Google Chat, Sheets, Drive, Composio, and your own API connectors) are 100% agent-agnostic and spend zero AI tokens. Generic `--source mcp` background polling currently reads local `stdio` servers from `~/.claude.json` / `.mcp.json`.
 
 ## How it works
 

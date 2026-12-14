@@ -2,10 +2,10 @@
 saved, list the inboxes the Composio key opens, and record the user's own details.
 Nothing here ever prints a key. A key goes in through the hidden-answer box and out to
 the Keychain on the standard input of `security -i`, never in a command line."""
-import glob
 import json
 import os
 import subprocess
+import sys
 import urllib.request
 
 import sources as S
@@ -143,13 +143,15 @@ def cmd_ask(a):
 def cmd_status(a, config):
     for name, (label, where) in KNOWN_KEYS.items():
         v = S.alert_bot_token() if name == "ALERT_BOT_TOKEN" else S.read_env_value(name)    # also its own Keychain item
-        if not v and name == "CUBBY_READONLY_API_KEY":
+        if not v and name in ("CUBBY_READONLY_API_KEY", "QUO_API_KEY"):
             continue    # listed only for someone who uses it
         print(f"SAVED  {label} ({name}), {len(v)} characters" if v
               else f"MISSING  {label}. Make it: {where}. Then run: watch setup ask {name}")
-    names = (os.path.basename(p)[:-5] for p in glob.glob(os.path.join(S.CRED_DIR, "*.json")))
-    google = sorted(n for n in names if "@" in n)
-    print(f"Google sign-ins found: {', '.join(google) if google else 'none'}")
+    def listed(service=None):
+        return ", ".join(sorted(S.google_logins(service))) or "none"
+    print(f"Google sign-ins found: {listed()}")
+    for service, label in (("gmail", "Gmail"), ("drive", "Sheets and Drive"), ("chat", "Chat")):
+        print(f"Google sign-ins for {label}: {listed(service)}")
     c = config()
     own = c.get("own_emails") or []
     print(f"Own email addresses: {', '.join(own) if own else 'not set'}")
@@ -286,7 +288,41 @@ def cmd_connections(a):
     return 0
 
 
+def cmd_mail_test(a):
+    """Try an inbox before anything is saved: --host reads an app password on stdin."""
+    import mailboxes
+    address = a.address.strip().lower()
+    try:
+        if a.host:
+            box = mailboxes.ImapMailbox(address, a.host, 993, sys.stdin.read().strip())
+        elif a.apple_mail:
+            box = mailboxes.AppleMail(address)
+        else:
+            box = S.mailbox(address)
+        box.probe()
+    except S.SourceError as e:
+        print(f"FAIL  {e}")
+        return 1
+    print(f"PASS  {a.address}")
+    return 0
+
+
+def cmd_mail_accounts():
+    import mailboxes
+    try:
+        for address in mailboxes.AppleMail("").accounts():
+            print(address)
+    except S.SourceError as e:
+        print(f"FAIL  {e}")
+        return 1
+    return 0
+
+
 def run(a, config, save_config):
+    if a.setup_action == "mail-test":
+        return cmd_mail_test(a)
+    if a.setup_action == "mail-accounts":
+        return cmd_mail_accounts()
     if a.setup_action == "ask":
         return cmd_ask(a)
     if a.setup_action == "status":

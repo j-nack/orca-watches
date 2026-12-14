@@ -1,4 +1,4 @@
-"""The nine things a watch can wait on (seven tools, any read-only command, and a read-only tool of any
+"""The ten things a watch can wait on (eight tools, any read-only command, and a read-only tool of any
 connector that runs on this Mac: mcp_source.py). Every source has the same shape:
 
     src = SOURCES[name](target, opts)
@@ -12,7 +12,7 @@ leaves out the owner's own changes unless opts["include_own"] is set (tests use 
 and anything a bot did unless opts["include_bots"] is set.
 
 Python 3.9, standard library only. API keys come from the environment or macOS Keychain.
-Google OAuth credentials default to ~/.config/workspace-mcp/credentials/.
+Google sign-ins are read from ~/.config/workspace-mcp/credentials/ or ~/.google_workspace_mcp/credentials/.
 """
 import email.utils
 import hashlib
@@ -27,7 +27,20 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-CRED_DIR = os.path.expanduser(os.environ.get("WATCH_GOOGLE_CREDS", "~/.config/workspace-mcp/credentials"))
+# Saved Google sign-ins, first match wins: the usual folder, then the one the Google Workspace MCP plugin
+# uses. WATCH_GOOGLE_CREDS replaces both.
+CRED_DIRS = [os.path.expanduser(d) for d in
+             ([os.environ["WATCH_GOOGLE_CREDS"]] if os.environ.get("WATCH_GOOGLE_CREDS")
+              else ["~/.config/workspace-mcp/credentials", "~/.google_workspace_mcp/credentials"])]
+# A sign-in serves a service when it was granted one scope (the last part of its address) from every group.
+# Chat also needs to say who signed in, or the owner's own messages could not be left out; "chat-list" can
+# name the spaces.
+GOOGLE_SCOPES = {"gmail": [{"mail.google.com", "gmail.readonly", "gmail.modify"}],
+                 "drive": [{"drive", "drive.readonly"}],
+                 "chat": [{"chat.messages", "chat.messages.readonly"},
+                          {"openid", "userinfo.email", "userinfo.profile", "email", "profile"}],
+                 "chat-list": [{"chat.spaces", "chat.spaces.readonly"}]}
+GOOGLE_SERVICE_NAMES = {"gmail": "Gmail", "drive": "Sheets or Drive", "chat": "Google Chat"}
 SECRETS = os.path.expanduser(os.environ.get("WATCH_SECRETS", "~/.claude/secrets.env"))
 def watch_home():
     if os.environ.get("WATCH_HOME"):
@@ -222,20 +235,48 @@ def local_config():
 
 def own_emails():
     """Every mailbox of the owner's: config.json "own_emails", plus each saved Google login."""
-    mine = {a.lower() for a in local_config().get("own_emails", [])}
+    mine = {a.lower() for a in local_config().get("own_emails", [])} | {a.lower() for a in mail_accounts()}
+    return mine | set(google_logins())
+
+
+def _covers(path, service):
     try:
-        mine |= {f[:-5].lower() for f in os.listdir(CRED_DIR) if f.endswith(".json") and "@" in f}
-    except OSError:
-        pass
-    return mine
+        with open(path) as f:
+            scopes = json.load(f).get("scopes")
+    except (OSError, ValueError, AttributeError):
+        return True              # unreadable: GoogleLogin says why
+    if not scopes:
+        return not service.startswith("chat")     # an older file with no list: tried as before, never for Chat
+    if isinstance(scopes, str):
+        scopes = scopes.split()
+    granted = {x.rstrip("/").rsplit("/", 1)[-1] for x in scopes}
+    return all(granted & group for group in GOOGLE_SCOPES[service])
 
 
-def default_google():
-    """The Google login a watch uses when none is named: config.json "default_google"."""
+def google_logins(service=None):
+    """{email: file} of the saved Google sign-ins that can serve `service` (None: any of them)."""
+    found = {}
+    for folder in CRED_DIRS:
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for n in names:
+            email_addr, path = n[:-5].lower(), os.path.join(folder, n)
+            if n.endswith(".json") and "@" in n and email_addr not in found and (not service or _covers(path, service)):
+                found[email_addr] = path
+    return found
+
+
+def default_google(service=None):
+    """The Google login a watch uses when none is named: the configured default, else the only one there is."""
     acct = local_config().get("default_google", "")
-    if not acct:
-        raise SourceError(f"no default_google in {CONFIG}; add the Google login to use when a watch names none")
-    return acct
+    if acct:
+        return acct
+    logins = google_logins(service)
+    if len(logins) == 1:
+        return next(iter(logins))
+    raise SourceError(f"no default_google in {CONFIG}; add the Google login to use when a watch names none")
 
 
 def cubby_base():
@@ -267,11 +308,16 @@ class GoogleLogin:
     """A saved Google OAuth login on this Mac, used read-only."""
     _cache = {}
 
-    def __init__(self, email_addr):
+    def __init__(self, email_addr, service=None):
         self.email = email_addr.lower()
-        path = os.path.join(CRED_DIR, self.email + ".json")
+        self.path = google_logins(service).get(self.email)
+        if not self.path:
+            if service and self.email in google_logins():
+                raise SourceError(f"the saved Google login for {self.email} does not include "
+                                  f"{GOOGLE_SERVICE_NAMES[service]} access; sign in again and allow it")
+            raise SourceError(f"cannot read the saved Google login for {self.email}: none is saved on this Mac")
         try:
-            with open(path) as f:
+            with open(self.path) as f:
                 self.cred = json.load(f)
         except (OSError, ValueError) as e:
             raise SourceError(f"cannot read the saved Google login for {self.email}: {e}")
@@ -279,22 +325,22 @@ class GoogleLogin:
             raise SourceError(f"the saved Google login for {self.email} has no refresh token; sign in again")
 
     def token(self):
-        tok, exp = GoogleLogin._cache.get(self.email, (None, 0))
+        tok, exp = GoogleLogin._cache.get(self.path, (None, 0))
         if tok and now() < exp - 60:
             return tok
         c = self.cred
         r = http_json(c["token_uri"], urllib.parse.urlencode({
             "client_id": c["client_id"], "client_secret": c["client_secret"],
             "refresh_token": c["refresh_token"], "grant_type": "refresh_token"}).encode())
-        GoogleLogin._cache[self.email] = (r["access_token"], now() + int(r.get("expires_in", 3000)))
+        GoogleLogin._cache[self.path] = (r["access_token"], now() + int(r.get("expires_in", 3000)))
         return r["access_token"]
 
     def get(self, url):
         return http_json(url, headers={"Authorization": "Bearer " + self.token()})
 
 
-def has_google_login(email_addr):
-    return os.path.exists(os.path.join(CRED_DIR, email_addr.lower() + ".json"))
+def has_google_login(email_addr, service="gmail"):
+    return email_addr.lower() in google_logins(service)
 
 
 # ---- Gmail (ported from reply-watch; same rules for what counts as a reply)
@@ -377,7 +423,7 @@ class GmailDirect:
     kind = "saved login on this Mac"
 
     def __init__(self, email_addr):
-        self.login = GoogleLogin(email_addr)
+        self.login = GoogleLogin(email_addr, "gmail")
 
     def _get(self, path):
         return self.login.get("https://gmail.googleapis.com/gmail/v1/users/me/" + path)
@@ -409,6 +455,11 @@ class GmailDirect:
 
     def message_meta(self, message_id):
         return norm_message(self._get(f"messages/{message_id}?format=metadata&{META}"))
+
+    def from_sender(self, sender, since_ms):
+        q = urllib.parse.quote(f"from:{sender} after:{max(0, int((since_ms or 0) / 1000) - 60)}")
+        d = self._get(f"messages?q={q}&maxResults=50")
+        return [self.message_meta(m["id"]) for m in d.get("messages") or []]
 
 
 def unwrap_mcp(raw):
@@ -558,9 +609,27 @@ class ComposioGmail:
         return norm_message(self._run("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
                                       {"message_id": message_id, "format": "metadata"}))
 
+    def from_sender(self, sender, since_ms):
+        query = f"from:{sender} after:{max(0, int((since_ms or 0) / 1000) - 60)}"
+        d = self._run("GMAIL_FETCH_EMAILS", {"query": query, "max_results": 50, "ids_only": True})
+        return [self.message_meta(m.get("messageId") or m.get("id")) for m in d.get("messages") or []]
+
+
+def mail_accounts():
+    """Inboxes added in Watches settings: config.json "mail_accounts", address -> {via, host, port}."""
+    found = local_config().get("mail_accounts")
+    return found if isinstance(found, dict) else {}
+
 
 def mailbox(email_addr):
     email_addr = email_addr.strip().lower()
+    added = mail_accounts().get(email_addr)
+    if isinstance(added, dict):
+        import mailboxes
+        if added.get("via") == "apple-mail":
+            return mailboxes.AppleMail(email_addr)
+        return mailboxes.ImapMailbox(email_addr, added.get("host", ""), added.get("port", 993),
+                                     keychain_get(f"mail:{email_addr}:{added.get('host', '')}"))
     return GmailDirect(email_addr) if has_google_login(email_addr) else ComposioGmail(email_addr)
 
 
@@ -576,6 +645,13 @@ class Gmail(Source):
     def setup(self):
         t, box = self.target, self.box()
         t["account"] = t["account"].lower()
+        if t.get("from"):      # any new mail from one person or domain
+            t["from"] = t["from"].strip().lower()
+            if not SENDER_RE.match(t["from"]):
+                raise SourceError("--from takes an address (ann@vendor.com) or a domain (@vendor.com)")
+            box.probe()
+            t.setdefault("after_ms", int(now() * 1000))
+            return t
         if not t.get("thread"):
             t["thread"] = box.thread_of(t["message"])
         msgs = box.thread(t["thread"])
@@ -595,10 +671,14 @@ class Gmail(Source):
         self.box().probe()
 
     def what(self):
+        if self.target.get("from"):
+            return f"new email from {self.target['from']} in {self.target['account']}"
         return f"email thread {self.target.get('thread')} in {self.target['account']}"
 
     def snapshot(self):
         box = self.box()
+        if self.target.get("from"):
+            return {"messages": box.from_sender(self.target["from"], self.target.get("after_ms"))}
         tid = self.target["thread"]
         after_ms = self.target.get("after_ms")
         msgs = box.thread(tid, since_ms=after_ms)
@@ -642,6 +722,20 @@ class Gmail(Source):
         return {"messages": msgs}
 
     def changes(self, base, new):
+        if self.target.get("from"):
+            old = {m["id"] for m in base.get("messages", [])}
+            who = self.target["from"]
+            mine = set() if self.opts.get("include_own") else (own_emails() | {self.target["account"]})
+            # A mail service's own "from" search is loose: check the address here.
+            hits = [m for m in new["messages"]
+                    if m["internal_ms"] > self.target.get("after_ms", 0) and m["id"] not in old
+                    and (addr(m["sender"]).endswith(who) if who.startswith("@") else addr(m["sender"]) == who)
+                    and addr(m["sender"]) not in mine and "DRAFT" not in m["labels"]]
+            if not hits:
+                return []
+            m = max(hits, key=lambda m: m["internal_ms"])
+            return [f"New email from {m['sender']}: \"{m.get('subject', '')}\" (message id {m['id']}). "
+                    "Read it with your email tools."]
         mine = set() if self.opts.get("include_own") else (own_emails() | {self.target["account"]})
         hits = [m for m in new["messages"]
                 if m["internal_ms"] > self.target.get("after_ms", 0) and m["id"] != self.target.get("start_id")
@@ -652,7 +746,10 @@ class Gmail(Source):
             return []
         m = max(hits, key=lambda m: m["internal_ms"])
         return [f"New reply from {m['sender']}: \"{m.get('subject', '')}\" (message id {m['id']}). "
-                "Read it with the Gmail tools."]
+                "Read it with your email tools."]
+
+
+SENDER_RE = re.compile(r"^[a-z0-9._%+-]*@[a-z0-9.-]+\.[a-z]{2,}$")
 
 
 # ---- Drive and Sheets
@@ -664,7 +761,7 @@ class Drive(Source):
     name = "drive"
 
     def login(self):
-        return GoogleLogin(self.target.get("account") or default_google())
+        return GoogleLogin(self.target.get("account") or default_google("drive"), "drive")
 
     def what(self):
         return f"Drive {'folder' if self.target.get('folder') else 'file'} {self.target.get('folder') or self.target.get('file')}"
@@ -721,7 +818,7 @@ class Sheets(Source):
     name = "sheets"
 
     def login(self):
-        return GoogleLogin(self.target.get("account") or default_google())
+        return GoogleLogin(self.target.get("account") or default_google("drive"), "drive")
 
     def what(self):
         return f"Google Sheet {self.target['spreadsheet']}" + (f" range {self.target['range']}" if self.target.get("range") else "")
@@ -1017,6 +1114,93 @@ class Slack(Source):
         return self.target
 
 
+# --------------------------------------------------------------------------- Google Chat
+CHAT = "https://chat.googleapis.com/v1"
+
+
+CHAT_ID = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+CHAT_SKEW = 600                    # seconds this Mac's clock may run ahead of Google's without missing a reply
+
+
+def chat_id(value, kind, space=""):
+    """The bare id from "AAAA" or "spaces/AAAA" (space), "BBBB" or "spaces/AAAA/threads/BBBB" (thread)."""
+    prefix = "spaces/" if kind == "space" else f"spaces/{re.escape(space)}/threads/"
+    found = re.fullmatch(f"(?:{prefix})?({CHAT_ID})", value)
+    if not found:
+        raise SourceError(f"not a Google Chat {kind} id: {value!r}")
+    return found.group(1)
+
+
+class GChat(Source):
+    """target: space id, optional thread id; account (default: default_google). Read with a saved Google
+    sign-in that has Chat access. The owner's messages and bots are left out unless include_own /
+    include_bots."""
+    name = "gchat"
+
+    def login(self):
+        return GoogleLogin(self.target.get("account") or default_google("chat"), "chat")
+
+    def what(self):
+        t = self.target
+        return f"Google Chat {'thread in ' if t.get('thread') else ''}{t.get('name') or t['space']}"
+
+    def setup(self):
+        t = self.target
+        t["space"] = chat_id(t["space"], "space")
+        if t.get("thread"):
+            t["thread"] = chat_id(t["thread"], "thread", t["space"])
+        lg = self.login()
+        t["account"] = lg.email            # a later change of the default must not move this watch
+        t.setdefault("since", now())
+        sub = lg.get("https://openidconnect.googleapis.com/v1/userinfo").get("sub")
+        if not sub:
+            raise SourceError(f"Google did not say which Google account {lg.email} is; sign in again")
+        t["me"] = "users/" + sub
+        try:
+            space = lg.get(f"{CHAT}/spaces/{t['space']}")
+            if space.get("displayName"):
+                t["name"] = space["displayName"]
+        except SourceError:
+            pass                           # only the name is lost; reading messages is what counts
+        return t
+
+    def snapshot(self):
+        t, lg = self.target, self.login()
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(max(0, t.get("since", 0) - CHAT_SKEW)))
+        # The margin also reads a few older messages; the starting picture holds them, so they never fire.
+        flt = f'createTime > "{since}"'
+        if t.get("thread"):
+            flt += f" AND thread.name = spaces/{t['space']}/threads/{t['thread']}"
+        query = {"pageSize": 100, "orderBy": "createTime desc", "filter": flt}
+        msgs = {}
+        for _ in range(5):
+            d = lg.get(f"{CHAT}/spaces/{t['space']}/messages?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote))
+            for m in d.get("messages", []):
+                if "deletionMetadata" in m:
+                    continue
+                sender = m.get("sender") or {}
+                msgs[m["name"]] = {"user": sender.get("name", ""), "bot": sender.get("type") == "BOT",
+                                   "who": sender.get("displayName") or sender.get("email") or "someone",
+                                   "text": clip(m.get("text"), 400) or "(attachment or card)",
+                                   "at": m.get("createTime", "")}
+            if not d.get("nextPageToken"):
+                break
+            query["pageToken"] = d["nextPageToken"]
+        return {"msgs": msgs}
+
+    def changes(self, base, new):
+        out = []
+        for name, m in sorted(new["msgs"].items(), key=lambda kv: kv[1]["at"]):
+            if name in base["msgs"]:
+                continue
+            if m["bot"] and not self.opts.get("include_bots"):
+                continue
+            if m["user"] == self.target.get("me") and not self.opts.get("include_own"):
+                continue
+            out.append(f"New Google Chat message from {m['who']} at {m['at']}: \"{m['text']}\"")
+        return capped(out)
+
+
 # --------------------------------------------------------------------------- Command
 COMMAND_TIMEOUT = 180
 
@@ -1194,6 +1378,6 @@ class Api(Source):
         return line_changes("API answer changed (- before, + now):", base["out"], new["out"])
 
 
-SOURCES = {s.name: s for s in (Gmail, ClickUp, Sheets, Drive, Cubby, Quo, Slack, Command, Api)}
+SOURCES = {s.name: s for s in (Gmail, ClickUp, Sheets, Drive, Cubby, Quo, Slack, GChat, Command, Api)}
 
 import mcp_source  # noqa: E402,F401  registers "mcp" (any local connector) in SOURCES itself; last, as it imports this module

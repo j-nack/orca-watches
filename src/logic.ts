@@ -11,14 +11,14 @@ export function bucketOf(status: string): Bucket {
 }
 
 const SOURCES: Record<string, string> = {
-  gmail: 'Email', clickup: 'ClickUp', quo: 'Quo', slack: 'Slack', cubby: 'Cubby', api: 'API',
+  gmail: 'Email', clickup: 'ClickUp', quo: 'Quo', slack: 'Slack', gchat: 'Google Chat', cubby: 'Cubby', api: 'API',
   sheets: 'Sheet', drive: 'Drive', command: 'CLI / Script', mcp: 'Connector',
 }
 export const sourceName = (s: string): string => SOURCES[s] ?? (s ? s[0].toUpperCase() + s.slice(1) : 'Other')
 
 type Icon = 'file-text' | 'check' | 'bell' | 'agent' | 'database' | 'bar-chart-3' | 'folder' | 'terminal' | 'plug' | 'activity'
 const ICONS: Record<string, Icon> = {
-  gmail: 'file-text', clickup: 'check', quo: 'bell', slack: 'agent', cubby: 'database', api: 'plug',
+  gmail: 'file-text', clickup: 'check', quo: 'bell', slack: 'agent', gchat: 'agent', cubby: 'database', api: 'plug',
   sheets: 'bar-chart-3', drive: 'folder', command: 'terminal', mcp: 'plug',
 }
 export const sourceIcon = (s: string): Icon => ICONS[s] ?? 'activity'
@@ -424,21 +424,26 @@ export function matchBuiltinForMcp(name: string): string {
 export interface SetupStatusParsed {
   savedKeys: Set<string>
   googleAccounts: string[]
+  /** Which sign-ins serve which service; an engine that does not say gets every sign-in for Gmail and Drive. */
+  googleServices?: { gmail: string[]; drive: string[]; chat: string[] }
 }
 
 /** Parse `watch.py setup status` output (never contains secrets — only SAVED/MISSING lines). */
 export function parseSetupStatus(stdout: string): SetupStatusParsed {
   const savedKeys = new Set<string>()
   let googleAccounts: string[] = []
+  const byService: Record<string, string[]> = {}
+  const accounts = (text: string) => text.trim().toLowerCase() === 'none' ? [] : text.split(',').map(s => s.trim()).filter(Boolean)
   for (const line of stdout.split('\n')) {
     const saved = line.match(/^SAVED\s+.*?\(([A-Z0-9_]+)\)/)
     if (saved) savedKeys.add(saved[1])
     const g = line.match(/^Google sign-ins found:\s*(.+)$/)
-    if (g && g[1].trim().toLowerCase() !== 'none') {
-      googleAccounts = g[1].split(',').map(s => s.trim()).filter(Boolean)
-    }
+    if (g) googleAccounts = accounts(g[1])
+    const per = line.match(/^Google sign-ins for (Gmail|Sheets and Drive|Chat):\s*(.+)$/)
+    if (per) byService[per[1] === 'Gmail' ? 'gmail' : per[1] === 'Chat' ? 'chat' : 'drive'] = accounts(per[2])
   }
-  return { savedKeys, googleAccounts }
+  const googleServices = { gmail: byService.gmail ?? googleAccounts, drive: byService.drive ?? googleAccounts, chat: byService.chat ?? [] }
+  return { savedKeys, googleAccounts, googleServices }
 }
 
 /** Parse `watch.py setup inboxes` output into connected email addresses. */

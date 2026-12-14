@@ -20,6 +20,7 @@
     clickup: 'ClickUp',
     quo: 'Quo',
     slack: 'Slack',
+    gchat: 'Google Chat',
     cubby: 'Cubby',
     api: 'API',
     sheets: 'Sheet',
@@ -137,6 +138,8 @@
     abbrModalOpen: false,
     abbrSearch: '',
     subQuery: {},
+    showHiddenTools: false,
+    mail: { open: false, address: '', via: 'imap', host: '', secret: '', accounts: [] },
     subGroup: 'service',
     abbrNewLong: '',
     abbrNewShort: '',
@@ -620,9 +623,11 @@
 
   async function persistToolsFromSettings() {
     if (!state.settings) return
-    const enabledTools = state.settings.tools.filter(t => t.enabled).map(t => t.id)
+    // A hidden tool is unticked: nothing of its is saved, so it cannot switch an inbox back on.
+    const shown = state.settings.tools.filter(t => !t.hidden)
+    const enabledTools = shown.filter(t => t.enabled).map(t => t.id)
     const enabledSubItems = {}
-    for (const t of state.settings.tools) {
+    for (const t of shown) {
       if (Array.isArray(t.children)) {
         enabledSubItems[t.id] = t.children.filter(c => c.enabled).map(c => c.id)
       }
@@ -1563,6 +1568,7 @@
             </div>
             <div class="tool-note">${esc(t.statusNote)}</div>
           </button>
+          <button type="button" class="btn btn-sm btn-ghost tool-hide" data-hide-tool="${esc(t.id)}" title="Hide ${esc(t.name)}" aria-label="Hide ${esc(t.name)}" ${state.busy ? 'disabled' : ''}>Hide</button>
         </div>
         ${expanded ? `
           <div class="tool-drawer">
@@ -1584,9 +1590,10 @@
             ${t.keyName && state.keyPromptKey === t.keyName ? renderInlineKeyPrompt(t.keyName) : ''}
           </div>
         ` : ''}
-        ${Array.isArray(t.children) && t.children.length ? `
+        ${(Array.isArray(t.children) && t.children.length) || t.id === 'gmail' ? `
           <div class="tool-children">
-            ${renderSubItems(t)}
+            ${Array.isArray(t.children) && t.children.length ? renderSubItems(t) : ''}
+            ${t.id === 'gmail' ? renderAddInbox() : ''}
           </div>
         ` : ''}
         ${pickerOpen ? renderIconPicker(t.id, t.name) : ''}
@@ -1598,8 +1605,14 @@
   function renderSubItems(t) {
     if (!t.isAggregator) {
       // Say where each comes from only when they differ.
-      const mixed = new Set(t.children.map(c => c.detail)).size > 1
-      return t.children.map(c => subItem(t, c, c.label, mixed ? c.detail : '')).join('')
+      // Email always says how each inbox is read.
+      const mixed = t.id === 'gmail' || new Set(t.children.map(c => c.detail)).size > 1
+      return t.children.map(c => c.removable ? `
+        <div class="row" style="gap:6px;">
+          ${subItem(t, c, c.label, c.detail)}
+          <button type="button" class="btn btn-sm btn-ghost" data-remove-inbox="${esc(c.label)}" aria-label="Remove ${esc(c.label)}" ${state.busy ? 'disabled' : ''}>Remove</button>
+        </div>
+      ` : subItem(t, c, c.label, mixed ? c.detail : '')).join('')
     }
     const byAccount = state.subGroup === 'account'
     const query = state.subQuery[t.id] || ''
@@ -1637,6 +1650,106 @@
         ${note ? `<span class="muted">· ${esc(note)}</span>` : ''}
       </label>
     `
+  }
+
+  /** An inbox read directly: with an app password, or through Apple Mail. */
+  function renderAddInbox() {
+    const m = state.mail
+    if (!m.open) return `<div><button type="button" class="btn btn-sm" data-action="open-add-inbox">${uiIcon('plus', 13)} Add an inbox</button></div>`
+    return `
+      <div class="add-tool-box">
+        <div>
+          <label class="field-label" for="mail-via">How to read it</label>
+          <select class="select" id="mail-via">
+            <option value="imap" ${m.via === 'imap' ? 'selected' : ''}>App password (Gmail, iCloud, Yahoo, Fastmail, others)</option>
+            <option value="apple-mail" ${m.via === 'apple-mail' ? 'selected' : ''}>Apple Mail on this Mac (includes Outlook / Microsoft 365)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="mail-address">Email address</label>
+          <input class="input" id="mail-address" type="email" list="mail-accounts" placeholder="you@example.com" value="${esc(m.address)}" spellcheck="false" />
+          <datalist id="mail-accounts">${m.accounts.map(a => `<option value="${esc(a)}"></option>`).join('')}</datalist>
+        </div>
+        ${m.via === 'imap' ? `
+          <div>
+            <label class="field-label" for="mail-secret">App password</label>
+            <input class="input mono" type="password" id="mail-secret" placeholder="Paste it (⌘V)…" autocomplete="off" spellcheck="false" value="${esc(m.secret)}" />
+            <div class="muted text-xs">A one-off password your email provider makes for one app. Saved in macOS Keychain.</div>
+          </div>
+          <div>
+            <label class="field-label" for="mail-host">Mail server (leave empty for Gmail, iCloud, Yahoo, Fastmail)</label>
+            <input class="input mono" id="mail-host" placeholder="imap.example.com" value="${esc(m.host)}" spellcheck="false" />
+          </div>
+        ` : `
+          <div class="muted text-xs">Mail must be open when Watches checks. macOS asks once to let Watches control Mail; choose Allow.</div>
+          <div><button type="button" class="btn btn-sm" data-action="find-mail-accounts" ${state.busy ? 'disabled' : ''}>Show my Mail accounts</button>
+            ${m.accounts.map(a => `<button type="button" class="btn btn-sm btn-ghost" data-pick-account="${esc(a)}">${esc(a)}</button>`).join('')}</div>
+        `}
+        <div class="row" style="gap:6px;">
+          <button type="button" class="btn btn-sm btn-primary" data-action="submit-add-inbox" ${state.busy ? 'disabled' : ''}>${state.busy === 'mail' ? 'Checking…' : 'Add inbox'}</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="cancel-add-inbox">Cancel</button>
+        </div>
+      </div>
+    `
+  }
+
+  function renderHiddenTools(tools) {
+    if (!tools.length) return ''
+    return `
+      <div class="stack-sm">
+        <div><button type="button" class="btn btn-sm btn-ghost" data-action="toggle-hidden-tools" aria-expanded="${state.showHiddenTools ? 'true' : 'false'}">
+          <span class="tool-chevron ${state.showHiddenTools ? 'open' : ''}">${uiIcon('chevron-right', 13)}</span> Hidden (${tools.length})
+        </button></div>
+        ${state.showHiddenTools ? tools.map(t => `
+          <div class="row-between text-xs">
+            <span class="muted">${esc(t.name)}</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-show-tool="${esc(t.id)}" ${state.busy ? 'disabled' : ''}>Show</button>
+          </div>
+        `).join('') : ''}
+      </div>
+    `
+  }
+
+  /** Run one settings request, say how it went, and read the tools again. */
+  async function settingsRequest(busy, type, input, failed, timeoutMs) {
+    if (state.busy) return null
+    state.busy = busy
+    render()
+    let res = null
+    try {
+      res = await window.orca.plugin.request(type, input, { timeoutMs: timeoutMs || 30000 })
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+      if (res.ok) state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: true }, { timeoutMs: 30000 })
+    } catch (err) {
+      state.note = { tone: 'danger', text: `${failed} ${String(err && err.message || err).slice(0, 120)}` }
+    }
+    state.busy = ''
+    render()
+    return res
+  }
+
+  async function addInbox() {
+    const m = state.mail
+    const res = await settingsRequest('mail', 'watches.addMailbox', { address: m.address, via: m.via, host: m.host, secret: m.secret }, 'Could not add that inbox.', 180000)
+    if (res && res.ok) {
+      state.mail = { open: false, address: '', via: 'imap', host: '', secret: '', accounts: [] }
+      render()
+    }
+  }
+
+  async function findMailAccounts() {
+    if (state.busy) return
+    state.busy = 'mail-accounts'
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.listMailAccounts', {}, { timeoutMs: 180000 })
+      state.mail.accounts = res.addresses || []
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+    } catch (err) {
+      state.note = { tone: 'danger', text: `Could not read Mail. ${String(err && err.message || err).slice(0, 120)}` }
+    }
+    state.busy = ''
+    render()
   }
 
   function renderInlineKeyPrompt(keyName) {
@@ -1704,8 +1817,8 @@
       `
     }
 
-    const builtins = st.tools.filter(t => t.kind === 'builtin')
-    const mcps = st.tools.filter(t => t.kind === 'mcp')
+    const builtins = st.tools.filter(t => t.kind === 'builtin' && !t.hidden)
+    const mcps = st.tools.filter(t => t.kind === 'mcp' && !t.hidden)
 
     return `
       <div class="row-between">
@@ -1749,7 +1862,8 @@
             <div class="muted text-xs">Direct Keychain / OAuth pollers — no AI tokens spent while checking. Click any row for setup.</div>
           </div>
           ${(() => {
-            const allChecked = st.tools.length > 0 && st.tools.every(t => t.enabled && (!Array.isArray(t.children) || t.children.every(c => c.enabled)))
+            const shown = st.tools.filter(t => !t.hidden)
+            const allChecked = shown.length > 0 && shown.every(t => t.enabled && (!Array.isArray(t.children) || t.children.every(c => c.enabled)))
             return `<button type="button" class="btn btn-sm btn-ghost" data-action="${allChecked ? 'clear-all-tools' : 'select-all-tools'}" style="flex-shrink:0;">${allChecked ? 'Clear all' : 'Select all'}</button>`
           })()}
         </div>
@@ -1762,6 +1876,7 @@
             ${mcps.map(renderToolRow).join('')}
           </div>
         ` : `<div class="muted text-xs">No extra MCP servers detected in Orca.</div>`}
+        ${renderHiddenTools(st.tools.filter(t => t.hidden))}
         <div style="margin-top:4px;">
           <button type="button" class="btn btn-sm" data-action="toggle-add-tool" aria-expanded="${state.showAddTool ? 'true' : 'false'}">
             ${state.showAddTool ? 'Hide' : `${uiIcon('plus', 13)} Add your own connector`}
@@ -2077,6 +2192,16 @@
     const target = e.target.closest('button')
     if (!target) return
 
+    const hideId = target.getAttribute('data-hide-tool') || target.getAttribute('data-show-tool')
+    if (hideId) {
+      void settingsRequest('hide', 'watches.setHidden', { id: hideId, hidden: target.hasAttribute('data-hide-tool') }, 'Could not change that.')
+      return
+    }
+    const removeInbox = target.getAttribute('data-remove-inbox')
+    if (removeInbox) { void settingsRequest('mail', 'watches.removeMailbox', { address: removeInbox }, 'Could not remove that inbox.'); return }
+    const pickAccount = target.getAttribute('data-pick-account')
+    if (pickAccount) { state.mail.address = pickAccount; render(); return }
+
     const removeId = target.getAttribute('data-remove-connector')
     if (removeId) { void removeConnector(removeId); return }
 
@@ -2187,10 +2312,15 @@
 
     switch (action) {
       case 'toggle-filters': state.showFilters = !state.showFilters; render(); break
+      case 'open-add-inbox': state.mail.open = true; render(); break
+      case 'cancel-add-inbox': state.mail = { open: false, address: '', via: 'imap', host: '', secret: '', accounts: [] }; render(); break
+      case 'submit-add-inbox': void addInbox(); break
+      case 'find-mail-accounts': void findMailAccounts(); break
+      case 'toggle-hidden-tools': state.showHiddenTools = !state.showHiddenTools; render(); break
       case 'toggle-add-tool': state.showAddTool = !state.showAddTool; render(); break
       case 'select-all-tools':
         if (state.settings) {
-          for (const t of state.settings.tools) {
+          for (const t of state.settings.tools.filter(x => !x.hidden)) {
             t.enabled = true
             if (Array.isArray(t.children)) for (const c of t.children) c.enabled = true
           }
@@ -2199,7 +2329,7 @@
         break
       case 'clear-all-tools':
         if (state.settings) {
-          for (const t of state.settings.tools) {
+          for (const t of state.settings.tools.filter(x => !x.hidden)) {
             t.enabled = false
             if (Array.isArray(t.children)) for (const c of t.children) c.enabled = false
           }
@@ -2338,6 +2468,9 @@
       }
       return
     }
+    if (el.id === 'mail-address') { state.mail.address = el.value; return }
+    if (el.id === 'mail-secret') { state.mail.secret = el.value; return }
+    if (el.id === 'mail-host') { state.mail.host = el.value; return }
     if (el.id === 'custom-url') { state.customUrl = el.value; return }
     if (el.id === 'custom-header') { state.customHeader = el.value; return }
     if (el.id === 'custom-key-name') { state.customKeyName = el.value; state.customKeyTouched = true; return }
@@ -2385,6 +2518,7 @@
       render()
       return
     }
+    if (el.id === 'mail-via') { state.mail.via = el.value; render(); return }
     if (el.id === 'custom-auth') { state.customAuth = el.value; render(); return }
     if (el.id === 'add-key-preset') { state.addKeyPreset = el.value; render(); return }
     if (el.id === 'abbr-csv-file' && el.files && el.files[0]) {

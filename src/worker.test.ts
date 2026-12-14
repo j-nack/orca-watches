@@ -536,7 +536,8 @@ test('listTargets puts active session first and reassign calls watch.py reassign
 })
 
 /** A settings host: which keys are saved, which Google sign-ins exist, what Composio lists. */
-function toolHost(written: Record<string, string>, opts: { saved?: string[]; google?: string; composio?: unknown[] } = {}) {
+function toolHost(written: Record<string, string>, opts: { saved?: string[]; google?: string; byService?: string[]; composio?: unknown[]; mailTest?: string } = {}) {
+  const calls: { argv: string[][] } = { argv: [] }
   main.useDeps({
     home: '/home/test',
     tmp: '/tmp/test',
@@ -548,13 +549,16 @@ function toolHost(written: Record<string, string>, opts: { saved?: string[]; goo
     remove: async () => undefined,
     append: async () => undefined,
     run: async argv => {
+      calls.argv.push(argv)
       let stdout = ''
+      if (argv[3] === 'mail-test') return { code: opts.mailTest ? 1 : 0, stdout: opts.mailTest ?? 'PASS', stderr: '' }
       if (argv[1] === 'mcp') stdout = JSON.stringify({ result: { servers: [{ name: 'connect-composio', transport: 'http' }] } })
-      else if (argv[3] === 'status') stdout = [...(opts.saved ?? []).map(k => `SAVED  key (${k}), 9 characters`), `Google sign-ins found: ${opts.google ?? 'none'}`].join('\n')
+      else if (argv[3] === 'status') stdout = [...(opts.saved ?? []).map(k => `SAVED  key (${k}), 9 characters`), `Google sign-ins found: ${opts.google ?? 'none'}`, ...(opts.byService ?? [])].join('\n')
       else if (argv[3] === 'connections') stdout = JSON.stringify(opts.composio ?? [])
       return { code: 0, stdout, stderr: '' }
     },
   })
+  return calls
 }
 
 const gmailConn = (email: string) => ({ id: `gmail:${email}`, toolkit: 'gmail', name: 'Gmail', account: email, display: email })
@@ -589,6 +593,27 @@ test('settings: Email works with only a direct sign-in and no Composio', async (
   const email = st.tools.find(t => t.id === 'gmail')!
   assert.equal(email.status, 'ready')
   assert.deepEqual(email.children?.map(c => c.label), ['me@direct.com'])
+})
+
+test('settings: a Drive and Chat sign-in serves Sheets, Drive and Chat but is not an inbox', async () => {
+  toolHost({}, { google: 'me@work.com', byService: [
+    'Google sign-ins for Gmail: none',
+    'Google sign-ins for Sheets and Drive: me@work.com',
+    'Google sign-ins for Chat: me@work.com',
+  ] })
+  const w = await mountWorker(main, { host: host() })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  const row = (id: string) => st.tools.find(t => t.id === id)
+  assert.equal(row('gmail')!.status, 'needs-setup')
+  assert.equal(row('gmail')!.children, undefined)
+  assert.deepEqual(['sheets', 'drive', 'gchat'].map(id => row(id)?.status), ['ready', 'ready', 'ready'])
+})
+
+test('settings: Google Chat is not listed without a sign-in that reads it', async () => {
+  toolHost({})
+  const w = await mountWorker(main, { host: host() })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(st.tools.some(t => t.id === 'gchat'), false)
 })
 
 test('settings: Cubby shows only where its key is saved', async () => {
@@ -664,4 +689,119 @@ test('settings: Slack is ready only with a Slack key', async () => {
   assert.equal((await slack()).status, 'needs-setup')
   toolHost({}, { saved: ['WATCH_SLACK_READ_TOKEN'] })
   assert.equal((await slack()).status, 'ready')
+})
+
+const HOME_DIR = '/home/test/.claude/watch'
+
+test('settings: an inbox added with an app password is listed and removable, with no Composio', async () => {
+  const written: Record<string, string> = {}
+  const calls = toolHost(written)
+  const w = await mountWorker(main, { host: host() })
+  const email = async () => (await w.request('watches.getSettings', { refreshTools: true })).tools.find(t => t.id === 'gmail')!
+  assert.equal((await email()).status, 'needs-setup')
+
+  const add = (patch: Record<string, string>) => w.request('watches.addMailbox', { address: 'Me@Fastmail.com', via: 'imap', host: '', secret: 'app pass', ...patch })
+  assert.equal((await add({ address: 'me@x.com" x' })).ok, false)
+  assert.equal((await add({ address: 'me@outlook.com' })).ok, false) // Microsoft takes no app passwords
+  assert.equal((await add({ host: 'bad host' })).ok, false)
+  assert.equal((await add({ secret: '' })).ok, false)
+  assert.equal((await add({})).ok, true)
+
+  const cfg = JSON.parse(written[`${HOME_DIR}/config.json`])
+  assert.deepEqual(cfg.mail_accounts['me@fastmail.com'], { via: 'imap', host: 'imap.fastmail.com', port: 993 })
+  assert.ok(!JSON.stringify(written).includes('app pass'), 'the password is in no file')
+  assert.ok(!calls.argv.some(a => a.join(' ').includes('app pass')), 'and in no command line')
+  const row = await email()
+  assert.equal(row.status, 'ready')
+  assert.deepEqual(row.children?.map(c => [c.id, c.detail, c.removable]), [['inbox:me@fastmail.com', 'App password', true]])
+
+  assert.equal((await w.request('watches.removeMailbox', { address: 'me@fastmail.com' })).ok, true)
+  assert.deepEqual(JSON.parse(written[`${HOME_DIR}/config.json`]).mail_accounts, {})
+})
+
+test('settings: an inbox that cannot sign in is not kept', async () => {
+  const written: Record<string, string> = {}
+  toolHost(written, { mailTest: 'FAIL  imap.fastmail.com refused the sign-in' })
+  const w = await mountWorker(main, { host: host() })
+  const r = await w.request('watches.addMailbox', { address: 'me@fastmail.com', via: 'imap', host: '', secret: 'wrong' })
+  assert.equal(r.ok, false)
+  assert.match(r.message, /refused the sign-in/)
+  assert.equal(written[`${HOME_DIR}/config.json`], undefined)
+})
+
+test('settings: a failed retry leaves the working inbox and its saved password alone', async () => {
+  const written: Record<string, string> = {}
+  const opts: { mailTest?: string } = {}
+  const calls = toolHost(written, opts)
+  const w = await mountWorker(main, { host: host() })
+  const add = (secret: string) => w.request('watches.addMailbox', { address: 'me@fastmail.com', via: 'imap', host: '', secret })
+  assert.equal((await add('good')).ok, true)
+  const before = written[`${HOME_DIR}/config.json`]
+  const saves = () => calls.argv.filter(a => a[0] === '/usr/bin/security').length
+  const count = saves()
+  opts.mailTest = 'FAIL  imap.fastmail.com refused the sign-in'
+  assert.equal((await add('typo')).ok, false)
+  assert.equal(written[`${HOME_DIR}/config.json`], before)
+  assert.equal(saves(), count, 'nothing was written to the Keychain')
+})
+
+test('settings: Quo shows only for someone who has it', async () => {
+  const has = async (opts: Parameters<typeof toolHost>[1]) => {
+    toolHost({}, opts)
+    const w = await mountWorker(main, { host: host() })
+    const st = await w.request('watches.getSettings', { refreshTools: true })
+    await w.deactivate()
+    return st.tools.some(t => t.id === 'quo')
+  }
+  assert.equal(await has({}), false)
+  assert.equal(await has({ saved: ['QUO_API_KEY'] }), true)
+  assert.equal(await has({ composio: [{ id: 'openphone:a', toolkit: 'openphone', name: 'OpenPhone', account: 'a' }] }), true)
+})
+
+test('settings: hiding a tool unticks it, and showing it brings the row back', async () => {
+  const written: Record<string, string> = {}
+  toolHost(written)
+  const w = await mountWorker(main, { host: host() })
+  await w.request('watches.saveTools', { enabledTools: ['command', 'clickup'], enabledSubItems: {} })
+  const get = async () => (await w.request('watches.getSettings', { refreshTools: true })).tools.find(t => t.id === 'clickup')!
+  await w.request('watches.setHidden', { id: 'clickup', hidden: true })
+  assert.deepEqual([(await get()).hidden, (await get()).enabled], [true, false])
+  assert.deepEqual(JSON.parse(written[`${HOME_DIR}/config.json`]).watch_allowed_tools, ['command'])
+  // ticking something else afterwards does not forget what is hidden
+  await w.request('watches.saveTools', { enabledTools: ['command'], enabledSubItems: {} })
+  assert.equal((await get()).hidden, true)
+  await w.request('watches.setHidden', { id: 'clickup', hidden: false })
+  assert.equal((await get()).hidden, false)
+})
+
+test('backup: choices are copied to the watch folder and read back into an empty install', async () => {
+  const written: Record<string, string> = {}
+  toolHost(written)
+  const first = await mountWorker(main, { host: host() })
+  await first.request('watches.saveTools', { enabledTools: ['command'], enabledSubItems: {} })
+  await first.request('watches.setHidden', { id: 'clickup', hidden: true })
+  await first.request('watches.saveSettings', { abbreviations: 'maintenance=mx' })
+  const saved = JSON.parse(written[`${HOME_DIR}/panel-settings.json`])
+  assert.deepEqual(saved.storage.toolConfig.hiddenTools, ['clickup'])
+  assert.equal(saved.settings.abbreviations, 'maintenance=mx')
+  await first.deactivate()
+
+  const fresh = await mountWorker(main, { host: host() }) // empty storage and settings
+  const st = await fresh.request('watches.getSettings', { refreshTools: true })
+  assert.equal(st.abbreviations, 'maintenance=mx')
+  assert.equal(st.tools.find(t => t.id === 'clickup')!.hidden, true)
+  assert.equal(st.tools.find(t => t.id === 'command')!.enabled, true)
+})
+
+test('backup: an install that has its own choices is left alone', async () => {
+  const written: Record<string, string> = {
+    [`${HOME_DIR}/panel-settings.json`]: JSON.stringify({ version: 1, storage: { toolConfig: { enabledTools: ['clickup'], enabledSubItems: {} } }, settings: {} }),
+  }
+  toolHost(written)
+  const w = await mountWorker(main, {
+    host: mockHost({ results: { 'workspace.list': { workspaces: WORKSPACES, truncated: false }, 'statusBar.update': { ok: true } }, storage: { toolConfig: { enabledTools: ['command'], enabledSubItems: {} } } }),
+  })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(st.tools.find(t => t.id === 'command')!.enabled, true)
+  assert.equal(st.tools.find(t => t.id === 'clickup')!.enabled, false)
 })
