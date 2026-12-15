@@ -238,6 +238,7 @@ const driver = String.raw`
       // Abbreviations modal: focus moves in, delete confirms, cancel restores, close returns focus.
       document.querySelector('[data-settings-tab="display"]').click()
       await wait(30)
+      ok('Display tab has no color-style picker', !document.querySelector('.swatch-dropdown') && !/Color style/.test(document.querySelector('.settings-panel')?.textContent || ''))
       document.querySelector('[data-action="open-abbr-modal"]').click()
       await wait(40)
       ok('Abbreviations dialog opens', !!document.querySelector('[role="dialog"]'))
@@ -254,7 +255,8 @@ const driver = String.raw`
     } else if (scenario === 'list') {
       const rows = [...document.querySelectorAll('.watch-row')]
       ok('Waiting rows stack title, summary, metadata', rows.length === 3 && !!rows[0].querySelector('.watch-row-summary') && !!rows[0].querySelector('.watch-row-meta'))
-      ok('Waiting icon uses accent tone', !!rows[0].querySelector('.watch-icon-badge.tone-accent'))
+      const firstBadge = rows[0].querySelector('.watch-icon-badge')
+      ok('Waiting row uses a smaller monochrome icon tile', !!firstBadge && getComputedStyle(firstBadge).width === '24px' && getComputedStyle(firstBadge).color === getComputedStyle(document.body).color)
       const header = document.querySelector('.session-group-header')
       ok('Session group has visible label and count', /feature-request-bot/.test(header?.textContent || '') && /3/.test(header?.textContent || ''))
       ok('Session count is a badged indicator with a clear title', /3/.test(document.querySelector('.session-group-header .group-count')?.textContent || '') && /3 watches/.test(document.querySelector('.session-group-header .group-count')?.getAttribute('title') || ''))
@@ -290,7 +292,7 @@ const driver = String.raw`
       await wait(40)
       ok('Arrow key selects Changed and moves focus', !!document.querySelector('[data-tab="changed"].active') && document.activeElement?.id === 'watch-tab-changed')
       const cr = document.querySelector('.watch-row')
-      ok('Changed row shows what-changed and success tone', /Checklist now resets/.test(cr?.querySelector('.watch-row-summary')?.textContent || '') && !!cr.querySelector('.watch-icon-badge.tone-success'))
+      ok('Changed row shows what-changed sentence and the shared small icon tile', /Checklist now resets/.test(cr?.querySelector('.watch-row-summary')?.textContent || '') && getComputedStyle(cr?.querySelector('.watch-icon-badge')).width === '24px')
       ok('Changed uses the same metadata fields', /ClickUp/.test(cr?.querySelector('.watch-row-meta')?.textContent || ''))
       const search = document.getElementById('search-input')
       search.value = 'Checklist now resets'

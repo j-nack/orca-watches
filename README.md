@@ -3,7 +3,7 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.4.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.4.0)
+[![Version](https://img.shields.io/badge/version-0.5.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.5.0)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
@@ -12,7 +12,7 @@
   <img src="docs/watches-detail.png" width="32%" alt="Watch detail with session controls, summary, and formatted watch card" />
   <img src="docs/watches-settings.png" width="32%" alt="Tabbed Watches settings showing built-in sources and connected Orca connectors" />
 </p>
-<p align="center"><sub>List · detail · settings — Watches 0.4.0 with example data.</sub></p>
+<p align="center"><sub>List · detail · settings — Watches 0.5.0 with example data.</sub></p>
 
 **Contents:** [Why Watches](#why-watches) · [Requirements](#requirements) · [Install](#install) · [Quick start](#quick-start) · [Watchable sources](#watchable-sources) · [Settings](#settings) · [Features](#features) · [How it works](#how-it-works) · [Privacy & security](#privacy--security) · [Troubleshooting](#troubleshooting) · [Develop](#develop) · [Known limitations](#known-limitations) · [License](#license)
 
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.4.0
+   https://github.com/j-nack/orca-watches#v0.5.0
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -115,24 +115,24 @@ Settings has five tabs. Changes auto-save; the sticky bar shows **Saving…**, *
 | Tab | What lives there |
 | --- | --- |
 | **Sources** | Built-in sources, hidden sources, connected Orca MCP servers/aggregators, inboxes, API keys, custom connectors, and icons. **Hide** keeps a source's settings and stays under its own group; a hidden source that is still ticked keeps watching. |
-| **Notifications** | macOS desktop notifications, Slack Bot tokens and IDs, phone/SMS/custom alert command, Healthchecks.io heartbeat, your email addresses, and default Google sign-in |
-| **Models & agents** | Primary and backup summary models, closed-session write-up models, and the agent used for **Revise with agent** / **Guided setup** |
-| **Display** | Status bar color style and display format, plus the abbreviations manager with search, inline editing, and CSV import/export |
+| **Alerts** | macOS desktop notifications, Slack Bot tokens and IDs, phone/SMS/custom alert command, Healthchecks.io heartbeat, your email addresses, and default Google sign-in |
+| **Models** | Primary and backup summary models, closed-session write-up models, and the agent used for **Revise with agent** / **Guided setup** |
+| **Display** | Status bar display format, plus the abbreviations manager with search, inline editing, and CSV import/export |
 | **Watcher** | Background watcher state, install/restart, watch-folder paths, and **Test all sources** with a copyable diagnostic report |
 
 List rows are customizable too: use the sliders button beside **Search watches** to choose **Comfortable** or **Compact** density, title lines, which metadata fields appear, and whether watches from the same agent session are grouped. Same-session groups have a collapsible header with a count badge.
 
-Status colors are shared across Waiting, Changed, and Ended: **blue** for healthy Waiting, **green** for Changed, **amber** for expired/Given up, **red** with a warning icon when a watch cannot read its tool, and neutral gray for stopped/other Ended watches.
+Watches uses Orca's compact, monochrome visual language: neutral icon tiles, grayscale checkboxes, quiet borders, and no status colors. State is carried by wording and glyphs instead — `checked`, `changed`, `gave up`, `stopped`, and a warning triangle when a watch cannot read its tool — so it stays readable in light and dark themes without competing with Orca's own accents. The status bar item stays neutral too.
 
 ## Features
 
-- **Glanceable list with smart grouping.** Wrapped titles, short summaries, selected metadata, search, filters, sort, repo grouping, and linked-session grouping.
+- **Glanceable list with smart grouping.** Compact monochrome rows that match Orca's chrome: wrapped titles, short summaries, selected metadata, search, filters, sort, repo grouping, and linked-session grouping.
 - **Short summaries with primary + backup models.** Each watch gets a short title, a “waiting for” line, what changed, and “when it fires” bullets. Pick any model connected in Orca, a custom command, or off; a backup model takes over if the primary fails or hits a limit.
 - **Rename and teach.** Give a watch your own title with the pencil; recent renames guide future summary titles.
 - **Guided card editing.** Edit watch cards in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`.
 - **Flexible alerts.** macOS notifications work out of the box. Optionally connect Slack Bot alerts, phone/SMS or any custom command/webhook (Quo, iMessage, Pushover, Discord, scripts), or a Healthchecks.io dead-man's switch — each with a **Test** button.
 - **Closed-session write-ups and wake.** The plugin reopens sleeping Orca sessions when a watch fires. For closed sessions, pick a write-up model and backup model for automatic failover.
-- **Customizable status bar.** Choose neutral, alert-only, or full-color tone, and Full/Compact/Count/Hidden display. Unread `· N new` counts clear when you open **Changed**.
+- **Customizable status bar.** Choose Full, Compact, Count, or Hidden display. Unread `· N new` counts clear when you open **Changed**.
 - **Abbreviations.** Keep long terms short everywhere in titles and summaries with a searchable editor and CSV import/export.
 - **Portable choices.** Ticks, hidden sources, icons, renames, list display settings, preferences, and added connectors are backed up to `panel-settings.json` in the watch folder so a reinstall starts where you left off.
 
@@ -171,7 +171,7 @@ Direct API pollers spend zero AI tokens while checking; models are involved only
 | **GitHub shows Needs setup** | Install GitHub CLI and run `gh auth login`; confirm with `gh auth status`. GitHub is read through the active CLI account. |
 | **A source says Needs setup or cannot read its tool** | Open **Settings → Watcher → Test all sources**, then fix the key, inbox, or sign-in shown in the report. |
 | **Email inbox will not add** | Microsoft 365/Outlook.com require **Apple Mail on this Mac**; keep Mail open. Other providers work with an app password. |
-| **Summaries are missing or wrong model** | Open **Settings → Models & agents** and choose a connected primary/backup model, a custom command, or Off. |
+| **Summaries are missing or wrong model** | Open **Settings → Models** and choose a connected primary/backup model, a custom command, or Off. |
 | **Missed Healthchecks.io check-in** | Make sure the Mac is awake and the watcher is running, then run **Test all sources** under **Settings → Watcher**. |
 | **Watch UI looks stale after an update** | Reopen the Watches panel or restart Orca. |
 

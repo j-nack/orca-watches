@@ -198,7 +198,6 @@ async function statusBar(orca: OrcaWorkerApi, b: Board): Promise<void> {
   const cutoff = Math.max(Date.now() - 86_400_000, seenChangedAt)
   const recent = b.rows.filter(r => r.bucket === 'changed' && (r.fired ?? 0) * 1000 > cutoff && !hidden.includes(r.id)).length
   const ps = await panelSettings(orca)
-  const toneMode = String(ps.statusBarTone ?? 'neutral-alerts') as StatusBarToneMode
   const format = String(ps.statusBarFormat ?? 'full') as StatusBarFormat
 
   let text = c.waiting === 0 ? 'No watches' : `${c.waiting} waiting`
@@ -210,12 +209,8 @@ async function statusBar(orca: OrcaWorkerApi, b: Board): Promise<void> {
     text = `${text} · ${recent} new`
   }
 
-  let tone: 'neutral' | 'accent' | 'success' | 'danger' = 'neutral'
-  if (toneMode === 'full') {
-    tone = broken ? 'danger' : recent ? 'success' : c.waiting ? 'accent' : 'neutral'
-  } else if (toneMode === 'neutral-alerts') {
-    tone = broken ? 'danger' : recent ? 'success' : 'neutral'
-  }
+  // Watches stays monochrome like Orca's own chrome; counts and tooltip carry the state.
+  const tone = 'neutral' as const
 
   const tooltip = [`${c.waiting} waiting`, recent ? `${recent} unread change${recent === 1 ? '' : 's'}` : '', broken ? 'one cannot read its tool' : '']
     .filter(Boolean).join(' · ')

@@ -55,7 +55,7 @@ test('lists the watches with their workspace and buckets, and keeps the baseline
   assert.equal(b.rows.find(r => r.id === 'a7b8c9d0')!.bucket, 'ended')
   const bar = w.host.callsOf('statusBar.update').at(-1) as { text: string; tone: string }
   assert.match(bar.text, /^3 waiting/)
-  assert.equal(bar.tone, 'danger') // one watch cannot read its tool
+  assert.equal(bar.tone, 'neutral') // status bar stays monochrome like Orca
   await w.deactivate()
 })
 
@@ -438,12 +438,12 @@ test('settings: discovers Orca MCP servers, expands Composio inboxes, saves allo
   await w.deactivate()
 })
 
-test('status bar respects tone, format, and markSeen unread clearing', async () => {
+test('status bar respects format and markSeen unread clearing while staying neutral even for legacy full-color installs', async () => {
   fakeMachine()
   const w = await mountWorker(main, {
     host: mockHost({
       results: { 'workspace.list': { workspaces: WORKSPACES, truncated: false }, 'statusBar.update': { ok: true } },
-      settings: { statusBarTone: 'neutral', statusBarFormat: 'compact' },
+      settings: { statusBarTone: 'full', statusBarFormat: 'compact' },
     }),
   })
   await w.request('watches.list', { fresh: true })

@@ -55,34 +55,6 @@
 
   const REVISE_AGENTS = ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'cursor']
 
-  const STATUS_BAR_TONES = [
-    {
-      value: 'neutral-alerts',
-      label: 'Neutral + highlight unread & errors',
-      swatches: [
-        { cls: 'swatch-neutral', title: 'Waiting (neutral)' },
-        { cls: 'swatch-success', title: 'Unread changes (green)' },
-        { cls: 'swatch-danger', title: 'Errors (red)' },
-      ],
-    },
-    {
-      value: 'neutral',
-      label: 'Always neutral (white / gray)',
-      swatches: [
-        { cls: 'swatch-neutral', title: 'Always neutral' },
-      ],
-    },
-    {
-      value: 'full',
-      label: 'Full color (blue waiting, green new, red errors)',
-      swatches: [
-        { cls: 'swatch-accent', title: 'Waiting (blue)' },
-        { cls: 'swatch-success', title: 'Unread changes (green)' },
-        { cls: 'swatch-danger', title: 'Errors (red)' },
-      ],
-    },
-  ]
-
   const STATUS_BAR_FORMATS = [
     { value: 'full', label: 'Full (2 waiting · 1 new)' },
     { value: 'compact', label: 'Compact (2 · 1 new)' },
@@ -107,8 +79,8 @@
 
   const SETTINGS_TABS = [
     { id: 'sources', label: 'Sources' },
-    { id: 'notifications', label: 'Notifications' },
-    { id: 'models', label: 'Models & agents' },
+    { id: 'notifications', label: 'Alerts' },
+    { id: 'models', label: 'Models' },
     { id: 'display', label: 'Display' },
     { id: 'system', label: 'Watcher' },
   ]
@@ -173,7 +145,6 @@
     iconPickerQuery: '',
     expandedTool: '', // tool id whose info/setup drawer is expanded
     showAddTool: false,
-    toneMenuOpen: false,
     // Add API key form (supports any separate/custom tool or built-in preset)
     addKeyPreset: 'custom', // 'custom' | 'COMPOSIO_CONSUMER_KEY' | 'CLICKUP_API_TOKEN' | 'QUO_API_KEY' | 'CUBBY_READONLY_API_KEY'
     customToolName: '',
@@ -699,7 +670,7 @@
     await window.orca.storage.set('hidden', next).catch(() => undefined)
   }
 
-  const DRAFT_SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat']
+  const DRAFT_SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarFormat']
   const DRAFT_ENGINE_KEYS = ['macosNotify', 'slackDmUser', 'alertsChannel', 'phoneCmd', 'notifyCmd', 'healthPingUrl', 'ownEmails', 'defaultGoogle', 'orcaWake', 'pickupModel', 'pickupBackupModel']
 
   /** Keep unsaved form values over fresh tools/daemon data. Actions like saving a token must not erase a draft. */
@@ -942,7 +913,6 @@
         summarizerBackupCommand: state.settings.summarizerBackupCommand,
         abbreviations: state.settings.abbreviations,
         reviseAgent: state.settings.reviseAgent,
-        statusBarTone: state.settings.statusBarTone,
         statusBarFormat: state.settings.statusBarFormat,
       })
       if (!o.ok) {
@@ -1354,7 +1324,7 @@
             <div class="abbr-add-grid">
               <input class="input" id="abbr-new-long" placeholder="Full phrase (e.g. Acme Supply)" value="${esc(state.abbrNewLong)}" />
               <input class="input" id="abbr-new-short" placeholder="Short (Acme)" value="${esc(state.abbrNewShort)}" />
-              <button type="button" class="btn btn-primary" data-action="add-abbr" style="height:31px;">${uiIcon('plus', 13)} Add</button>
+              <button type="button" class="btn btn-primary" data-action="add-abbr" style="height:28px;">${uiIcon('plus', 13)} Add</button>
             </div>
 
             <div class="row-between" style="gap:6px;">
@@ -1495,7 +1465,7 @@
       const d = displayOf(r)
       const broken = r.status === 'open' && r.fails >= 6
       const tone = statusTone(r)
-      const iconHtml = broken ? uiIcon('warning', 16) : toolIconSvg(r.source, sourceName(r.source), 16)
+      const iconHtml = broken ? uiIcon('warning', 14) : toolIconSvg(r.source, sourceName(r.source), 14)
       const substance = rowSubstance(r, d)
       const showSubstance = display.density === 'comfortable' && display.fields.summaryLine && !!substance
       const meta = rowMetaItems(r, state.now)
@@ -1705,7 +1675,7 @@
         `}
 
         <div class="row" style="flex-wrap:wrap;">
-          <span class="badge">${toolIconSvg(r.source, sourceName(r.source), 13)} ${esc(sourceName(r.source))}</span>
+          <span class="badge">${toolIconSvg(r.source, sourceName(r.source), 12)} ${esc(sourceName(r.source))}</span>
           ${r.repo ? `<span class="badge">${esc(r.repo)}</span>` : ''}
           <span class="muted text-xs">${esc(timeText)}</span>
         </div>
@@ -1742,7 +1712,7 @@
         return `
           <div class="sibling-links text-xs">
             <span class="muted">${uiIcon('agent', 12)} Also in this session:</span>
-            ${siblings.map(x => `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 7px;border:1px solid var(--w-border);" data-open-id="${esc(x.id)}">${esc(displayOf(x).title)}</button>`).join('')}
+            ${siblings.map(x => `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 7px;border:1px solid var(--w-border);max-width:100%;" data-open-id="${esc(x.id)}" title="${esc(displayOf(x).title)}"><span class="sibling-title">${esc(displayOf(x).title)}</span></button>`).join('')}
           </div>
         `
       })()}
@@ -1907,7 +1877,7 @@
               <span class="muted text-xs" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">for ${esc(toolName)}</span>
             </div>
             <div class="row">
-              <button type="button" class="btn btn-ghost text-xs" style="height:26px;padding:0 6px;" data-pick-icon="" data-pick-tool="${esc(toolKey)}">Reset</button>
+              <button type="button" class="btn btn-ghost text-xs" style="height:24px;padding:0 6px;" data-pick-icon="" data-pick-tool="${esc(toolKey)}">Reset</button>
               <button type="button" class="icon-btn" data-action="close-icon-picker" aria-label="Close icon picker">${uiIcon('x', 15)}</button>
             </div>
           </div>
@@ -1917,7 +1887,7 @@
               <div class="icon-grid" role="group" aria-label="Available icons">
                 ${filtered.map(it => `
                   <button type="button" class="icon-choice ${it.id === currentId ? 'selected' : ''}" data-pick-tool="${esc(toolKey)}" data-pick-icon="${esc(it.id)}" title="${esc(it.label)} (${esc(it.category)})" aria-label="${esc(it.label)}" aria-pressed="${it.id === currentId ? 'true' : 'false'}">
-                    ${lib.renderIcon(it.id, { size: 17 })}
+                    ${lib.renderIcon(it.id, { size: 15 })}
                   </button>
                 `).join('')}
               </div>
@@ -1952,7 +1922,7 @@
         <div class="tool-main">
           <input type="checkbox" class="tool-checkbox" data-tool-toggle="${esc(t.id)}" data-focus-key="tool:${esc(t.id)}" ${enabled ? 'checked' : ''} ${watchable ? '' : 'disabled'} aria-label="Watch ${esc(t.name)}" title="${esc(blockedNote || (enabled ? 'Watching this source' : 'Enable this source'))}" />
           <button type="button" class="tool-icon-pick-btn" data-open-icon-picker="${esc(t.id)}" data-focus-key="icon:${esc(t.id)}" title="Click to change icon" aria-label="Change icon for ${esc(t.name)}">
-            ${toolIconSvg(t.id, t.name, 16)}
+            ${toolIconSvg(t.id, t.name, 14)}
           </button>
           <button type="button" class="tool-info tool-expand-btn" data-expand-tool="${esc(t.id)}" data-focus-key="expand:${esc(t.id)}" aria-expanded="${expanded ? 'true' : 'false'}" title="Click for details and setup">
             <div class="row-between">
@@ -2169,36 +2139,6 @@
           <button type="button" class="btn btn-sm btn-ghost" data-action="cancel-inline-key" ${state.busy ? 'disabled' : ''}>Cancel</button>
         </div>
         <div class="muted text-xs">Saved directly in macOS Keychain on this Mac only; agents never see it.</div>
-      </div>
-    `
-  }
-
-  function renderSwatches(swatches) {
-    return `<span class="swatch-group">${(swatches || []).map(s => `<span class="swatch-dot ${s.cls}" title="${esc(s.title)}"></span>`).join('')}</span>`
-  }
-
-  function renderToneDropdown(currentValue) {
-    const cur = STATUS_BAR_TONES.find(t => t.value === currentValue) || STATUS_BAR_TONES[0]
-    return `
-      <div class="swatch-dropdown ${state.toneMenuOpen ? 'open' : ''}">
-        <button type="button" class="swatch-trigger" data-action="toggle-tone-menu" data-focus-key="tone-trigger" aria-haspopup="listbox" aria-expanded="${state.toneMenuOpen ? 'true' : 'false'}">
-          <span class="row" style="gap:8px;min-width:0;">
-            ${renderSwatches(cur.swatches)}
-            <span class="swatch-label">${esc(cur.label)}</span>
-          </span>
-          <span class="swatch-caret">${uiIcon('chevron-down', 13)}</span>
-        </button>
-        ${state.toneMenuOpen ? `
-          <div class="swatch-menu" role="listbox">
-            ${STATUS_BAR_TONES.map(opt => `
-              <button type="button" class="swatch-option ${opt.value === currentValue ? 'selected' : ''}" role="option" aria-selected="${opt.value === currentValue ? 'true' : 'false'}" data-pick-tone="${esc(opt.value)}" data-focus-key="tone-${esc(opt.value)}">
-                ${renderSwatches(opt.swatches)}
-                <span class="swatch-label">${esc(opt.label)}</span>
-                ${opt.value === currentValue ? `<span class="swatch-check">${uiIcon('check', 13)}</span>` : ''}
-              </button>
-            `).join('')}
-          </div>
-        ` : ''}
       </div>
     `
   }
@@ -2529,11 +2469,7 @@
         <div class="stack">
           <div>
             <h3 class="section-heading">Status bar</h3>
-            <div class="muted text-xs">Customize the bottom-right Watches indicator. Unread "new" counts clear when you open the Changed tab.</div>
-          </div>
-          <div>
-            <label class="field-label">Color style</label>
-            ${renderToneDropdown(st.statusBarTone)}
+            <div class="muted text-xs">Choose how much the bottom-right Watches indicator shows. Unread "new" counts clear when you open the Changed tab.</div>
           </div>
           <div>
             <label class="field-label" for="set-sb-format">Display format</label>
@@ -2848,7 +2784,6 @@
     const settingsTab = target.getAttribute('data-settings-tab')
     if (settingsTab) {
       state.settingsTab = settingsTab
-      state.toneMenuOpen = false
       render()
       if (typeof window.scrollTo === 'function') window.scrollTo(0, 0)
       return
@@ -2958,22 +2893,8 @@
       return
     }
 
-    const pickTone = target.getAttribute('data-pick-tone')
-    if (pickTone && state.settings) {
-      state.settings.statusBarTone = pickTone
-      markSettingsDirty({ immediate: true })
-      state.toneMenuOpen = false
-      render()
-      const trigger = root.querySelector('[data-focus-key="tone-trigger"]')
-      if (trigger) trigger.focus()
-      return
-    }
-
     const action = target.getAttribute('data-action')
-    if (!action) {
-      if (state.toneMenuOpen) { state.toneMenuOpen = false; render() }
-      return
-    }
+    if (!action) return
     const id = state.selectedId
 
     switch (action) {
@@ -3143,7 +3064,6 @@
         void saveAbbrPairs(pairs, `Imported ${imported.length} rule${imported.length === 1 ? '' : 's'} (${added} new).`)
         break
       }
-      case 'toggle-tone-menu': state.toneMenuOpen = !state.toneMenuOpen; render(); break
       case 'refresh': void reloadBoard(); break
       case 'open-settings': void openSettings(false); break
       case 'rescan-tools': void handleSettingsRescan(target); break
@@ -3300,7 +3220,6 @@
       if (el.id === 'set-summarizer') { state.settings.summarizer = el.value; markSettingsDirty({ immediate: true }); render(); return }
       if (el.id === 'set-backup') { state.settings.summarizerBackup = el.value; markSettingsDirty({ immediate: true }); render(); return }
       if (el.id === 'set-agent') { state.settings.reviseAgent = el.value; markSettingsDirty({ immediate: true }); return }
-      if (el.id === 'set-sb-tone') { state.settings.statusBarTone = el.value; markSettingsDirty({ immediate: true }); return }
       if (el.id === 'set-sb-format') { state.settings.statusBarFormat = el.value; markSettingsDirty({ immediate: true }); return }
       if (state.settings.engineConfig) {
         if (el.id === 'eng-macos-notify') { state.settings.engineConfig.macosNotify = el.checked; markSettingsDirty({ immediate: true }); return }
