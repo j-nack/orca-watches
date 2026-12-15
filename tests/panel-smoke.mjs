@@ -1,0 +1,324 @@
+// Renders the real panel HTML/CSS/JS against a mock Orca host in headless Chrome and
+// drives the list + settings interactions end to end. No network or real plugin data.
+//
+// Run: node tests/panel-smoke.mjs
+// Needs Google Chrome (or set CHROME_BIN).
+import { execFileSync } from 'node:child_process'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const repo = join(here, '..')
+const chrome = process.env.CHROME_BIN || [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+].find(p => existsSync(p))
+if (!chrome) {
+  console.error('panel-smoke: Google Chrome not found; set CHROME_BIN')
+  process.exit(1)
+}
+
+const mockOrca = String.raw`
+window.__requests = []
+window.__storageSets = []
+const __mem = {}
+const now = Math.floor(Date.now() / 1000)
+const row = (id, o) => ({
+  id, label: '', status: 'open', bucket: 'waiting', source: 'command', what: '', waitingFor: '', nextStep: '', onFire: '',
+  started: now - 3600, expires: now + 5 * 86400, lastChecked: now - 16 * 60, fired: null, closed: null, nudgeDue: null,
+  cwd: '', lastError: '', fails: 0, workspaceId: '', workspaceName: '', repo: 'feature-request-bot', name: '', summary: null,
+  sessionIds: ['d93b565a-2ab2-40aa-aa11-111111111111'], agent: 'claude', hasCard: true, hasPickup: false, ...o,
+})
+const rows = [
+  row('a1', { summary: { title: 'Orca: Descriptive agent tab titles', waiting: 'Reviewing whether the tab title change is ready to ship', onFire: [], changed: '' } }),
+  row('a2', { label: 'Request: OpenCode effort levels', summary: null }),
+  row('a3', { summary: { title: 'Orca: Usage-aware worker picker', waiting: '', onFire: [], changed: '' }, expires: null }),
+  row('b1', { bucket: 'changed', status: 'delivered', source: 'clickup', repo: 'studio', expires: null, fired: now - 300, summary: { title: 'ClickUp: Checklist reset on reopen', waiting: '', onFire: [], changed: 'Checklist now resets when a task moves back to To do.' }, sessionIds: ['other-session-1234'] }),
+  row('c1', { bucket: 'ended', status: 'expired', source: 'sheets', repo: 'web-app', expires: now - 3600, closed: now - 1800, fired: null, summary: null, sessionIds: [] }),
+]
+const settings = () => ({
+  summarizer: 'claude-sonnet',
+  summarizerCommand: '',
+  summarizerBackup: 'none',
+  summarizerBackupCommand: '',
+  abbreviations: 'insurance=ins\nproperty=prop',
+  reviseAgent: 'claude',
+  statusBarTone: 'neutral-alerts',
+  statusBarFormat: 'full',
+  iconOverrides: {},
+  availableModels: [
+    { value: 'claude-sonnet', label: 'Claude Sonnet', agent: 'claude', modelId: 'sonnet', tier: 'frontier' },
+    { value: 'codex', label: 'GPT-5 Codex', agent: 'codex', modelId: 'codex', tier: 'frontier' },
+    { value: 'ollama', label: 'Llama 3.2 (Ollama)', agent: 'ollama', modelId: 'llama3.2', tier: 'other' },
+  ],
+  tools: [
+    { id: 'gmail', name: 'Email', kind: 'builtin', status: 'ready', statusNote: '2 added inboxes', enabled: true, description: 'Watches email.', setupHint: 'Add an inbox.', children: [
+      { id: 'inbox:a@example.com', label: 'a@example.com', detail: 'Apple Mail', enabled: true, removable: true },
+      { id: 'inbox:b@example.com', label: 'b@example.com', detail: 'App password', enabled: true },
+    ] },
+    { id: 'clickup', name: 'ClickUp', kind: 'builtin', status: 'needs-setup', statusNote: 'Needs API key', enabled: false, keyName: 'CLICKUP_API_TOKEN', hasKey: false, description: 'Watches ClickUp.', setupHint: 'Direct API key.' },
+    { id: 'slack', name: 'Slack', kind: 'builtin', status: 'ready', statusNote: 'Key saved', enabled: true, description: 'Watches Slack.', setupHint: 'Uses token.' },
+    { id: 'sheets', name: 'Google Sheets', kind: 'builtin', status: 'needs-setup', statusNote: 'Needs Google sign-in', enabled: false, description: 'Watches Sheets.', setupHint: 'Google sign-in.' },
+    { id: 'drive', name: 'Google Drive', kind: 'builtin', status: 'needs-setup', statusNote: 'Needs Google sign-in', enabled: false, description: 'Watches Drive.', setupHint: 'Google sign-in.' },
+    { id: 'command', name: 'CLI / Script', kind: 'builtin', status: 'ready', statusNote: 'Local shell commands', enabled: true, description: 'Optional source.', setupHint: 'Built in.' },
+    { id: 'mcp:github', name: 'GitHub', kind: 'mcp', status: 'local-mcp', statusNote: 'Local MCP · ready to watch', enabled: false, description: 'Local MCP.', setupHint: 'Ready.' },
+    { id: 'mcp:connect-composio', name: 'Composio', kind: 'mcp', status: 'ready', statusNote: '3 connected accounts across 3 apps', enabled: false, isAggregator: true, description: 'Multi-app connector.', setupHint: 'Save key.', keyName: 'COMPOSIO_CONSUMER_KEY', hasKey: true, children: [
+      { id: 'github:alice', label: 'alice@example.com', detail: 'GitHub', enabled: false },
+      { id: 'github:bob', label: 'bob@example.com', detail: 'GitHub', enabled: false },
+      { id: 'linear:team', label: 'team@example.com', detail: 'Linear', enabled: true },
+    ] },
+  ],
+  detectedClis: { claude: true, codex: false, gemini: false },
+  daemon: { installed: true, running: true, homeDir: '/Users/me/.watch', summary: 'Background watcher running (checks every 5 min)' },
+  engineConfig: {
+    macosNotify: true, slackBotSaved: false, slackReadSaved: false, slackDmUser: '', alertsChannel: '',
+    phoneCmd: '', notifyCmd: '', healthPingUrl: '', ownEmails: 'me@example.com', defaultGoogle: '', orcaWake: true,
+    pickupModel: 'claude-sonnet', pickupBackupModel: 'none',
+  },
+  lastScanError: '',
+})
+window.orca = {
+  storage: {
+    get: async k => __mem[k] ?? null,
+    set: async (k, v) => { __mem[k] = v; window.__storageSets.push({ key: k, value: v }) },
+  },
+  plugin: {
+    on: () => {},
+    request: async (type, input) => {
+      window.__requests.push({ type, input })
+      if (type === 'watches.list') return { rows, repos: ['feature-request-bot', 'studio', 'web-app'], iconOverrides: {}, enabledTools: [], readAt: 1, error: '' }
+      if (type === 'watches.getSettings') return settings()
+      return { ok: true, message: 'Saved.', iconOverrides: {} }
+    },
+  },
+}
+`
+
+const driver = String.raw`
+(async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms))
+  const results = []
+  const ok = (name, cond, extra) => results.push({ ok: !!cond, name, extra: extra ? String(extra) : '' })
+  const scenario = location.hash.slice(1)
+  try {
+    await wait(500)
+    if (scenario === 'settings') {
+      document.querySelector('[data-action="open-settings"]').click()
+      await wait(120)
+      ok('settings opens on Sources', /Built-in sources/.test(document.querySelector('.settings-panel')?.textContent || ''))
+      ok('setup-needed source checkbox is disabled', document.querySelector('[data-tool-toggle="clickup"]')?.disabled === true)
+      ok('online-only/needs-setup disabled while ready sources stay enabled', document.querySelector('[data-tool-toggle="gmail"]')?.disabled === false)
+
+      // Single save bar: model change -> dirty -> save both stores -> clean.
+      document.querySelector('[data-settings-tab="models"]').click()
+      await wait(40)
+      ok('Models tab activates', !!document.querySelector('[data-settings-tab="models"].active'))
+      const sum = document.getElementById('set-summarizer')
+      sum.value = 'codex'
+      sum.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(20)
+      ok('changing a model marks dirty', document.querySelector('.save-state')?.textContent === 'Unsaved changes')
+      window.__requests.length = 0
+      document.querySelector('[data-action="save-all"]').click()
+      await wait(60)
+      ok('Save changes writes engine + panel settings', window.__requests.some(r => r.type === 'watches.saveEngineConfig') && window.__requests.some(r => r.type === 'watches.saveSettings'))
+      ok('save bar returns to clean', document.querySelector('.save-state')?.textContent === 'All changes saved')
+
+      // Leave guard.
+      const agent = document.getElementById('set-agent')
+      agent.value = 'codex'
+      agent.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(20)
+      document.querySelector('[data-focus-key="settings-back"]').click()
+      await wait(20)
+      ok('Back with unsaved edits shows guard', /You have unsaved changes/.test(document.body.textContent))
+      document.querySelector('[data-action="cancel-leave"]').click()
+      await wait(20)
+      ok('Cancel leave stays in settings with focus on Back', !!document.querySelector('.settings-tabs') && document.activeElement?.getAttribute('data-focus-key') === 'settings-back')
+      document.querySelector('[data-focus-key="settings-back"]').click()
+      await wait(20)
+      document.querySelector('[data-action="confirm-leave"]').click()
+      await wait(20)
+      ok('Discard leaves settings', !document.querySelector('.settings-tabs') && document.activeElement?.getAttribute('data-focus-key') === 'open-settings')
+
+      // Scope select-all only touches built-in sources.
+      document.querySelector('[data-action="open-settings"]').click()
+      await wait(120)
+      window.__requests.length = 0
+      document.querySelector('[data-tool-scope="builtin"]').click()
+      await wait(30)
+      document.querySelector('[data-tool-scope="builtin"]').click()
+      await wait(30)
+      const scoped = window.__requests.filter(r => r.type === 'watches.saveTools').at(-1)?.input?.enabledTools || []
+      ok('Built-in Select all does not touch MCP tools', scoped.includes('gmail') && !scoped.some(id => id.startsWith('mcp:')) && !scoped.includes('clickup'), JSON.stringify(scoped))
+
+      // Draft survives a reload of tools caused by saving a key.
+      document.querySelector('[data-settings-tab="notifications"]').click()
+      await wait(30)
+      const owns = document.getElementById('eng-own-emails')
+      owns.value = 'draft@example.com'
+      owns.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(20)
+      document.querySelector('[data-settings-tab="sources"]').click()
+      await wait(30)
+      document.querySelector('[data-expand-tool="clickup"]').click()
+      await wait(30)
+      document.querySelector('[data-setup-key="CLICKUP_API_TOKEN"]').click()
+      await wait(30)
+      const keyInput = document.getElementById('inline-key-secret')
+      keyInput.value = 'fake-key'
+      keyInput.dispatchEvent(new Event('input', { bubbles: true }))
+      document.querySelector('[data-action="submit-inline-key"]').click()
+      await wait(90)
+      document.querySelector('[data-settings-tab="notifications"]').click()
+      await wait(30)
+      ok('Unsaved draft survives a settings refresh', document.getElementById('eng-own-emails').value === 'draft@example.com')
+      ok('Save bar remains dirty after refresh', document.querySelector('.save-state')?.textContent === 'Unsaved changes')
+      ok('Persistent live region announces status', /Saved/i.test(document.getElementById('live-region')?.textContent || ''))
+
+      // Test runs the current draft and keeps its drawer open.
+      const drawer = document.querySelector('details[data-drawer="phone"]')
+      drawer.querySelector('summary').click()
+      await wait(30)
+      const phone = document.getElementById('eng-phone-cmd')
+      phone.value = '["/bin/echo","draft"]'
+      phone.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(20)
+      drawer.querySelector('[data-test-alert="phone"]').click()
+      await wait(60)
+      const testReq = window.__requests.filter(r => r.type === 'watches.testAlert').at(-1)
+      ok('Test sends the current phone draft', testReq?.input?.draft?.phoneCmd === '["/bin/echo","draft"]')
+      ok('Phone drawer stays open after Test', document.querySelector('details[data-drawer="phone"]')?.open === true)
+
+      // Validation switches to the offending tab and shows an inline error.
+      const phone2 = document.getElementById('eng-phone-cmd')
+      phone2.value = 'not json'
+      phone2.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(20)
+      window.__requests.length = 0
+      document.querySelector('[data-action="save-all"]').click()
+      await wait(30)
+      ok('Invalid command shows inline error', /JSON array/.test(document.querySelector('.field-error')?.textContent || ''))
+      ok('Invalid draft does not save', !window.__requests.some(r => r.type === 'watches.saveEngineConfig'))
+
+      // Abbreviations modal: focus moves in, delete confirms, cancel restores, close returns focus.
+      document.querySelector('[data-settings-tab="display"]').click()
+      await wait(30)
+      document.querySelector('[data-action="open-abbr-modal"]').click()
+      await wait(40)
+      ok('Abbreviations dialog opens', !!document.querySelector('[role="dialog"]'))
+      ok('Focus moves into dialog', document.activeElement?.id === 'abbr-new-long')
+      document.querySelector('[data-delete-abbr="0"]').click()
+      await wait(30)
+      ok('Delete abbreviation asks to confirm', !!document.querySelector('[role="alertdialog"]'))
+      document.querySelector('[data-action="cancel-confirm"]').click()
+      await wait(30)
+      ok('Cancel keeps abbreviation and returns focus', /2 rules/.test(document.querySelector('.abbr-preview-row')?.textContent || '') && document.activeElement?.getAttribute('data-focus-key') === 'abbr-delete:0')
+      document.querySelector('[data-action="close-abbr-modal"]').click()
+      await wait(30)
+      ok('Closing dialog returns focus to Manage', document.activeElement?.getAttribute('data-action') === 'open-abbr-modal')
+
+      // Rescan with a dirty draft asks first.
+      document.querySelector('[data-settings-tab="models"]').click()
+      await wait(30)
+      const sum2 = document.getElementById('set-summarizer')
+      sum2.value = 'ollama'
+      sum2.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(20)
+      document.querySelector('[data-focus-key="rescan-tools"]').click()
+      await wait(30)
+      ok('Rescan with unsaved edits asks first', /Discard unsaved changes and rescan/.test(document.body.textContent))
+    } else if (scenario === 'list') {
+      const rows = [...document.querySelectorAll('.watch-row')]
+      ok('Waiting rows stack title, summary, metadata', rows.length === 3 && !!rows[0].querySelector('.watch-row-summary') && !!rows[0].querySelector('.watch-row-meta'))
+      ok('Waiting icon uses accent tone', !!rows[0].querySelector('.watch-icon-badge.tone-accent'))
+      const header = document.querySelector('.session-group-header')
+      ok('Session group has visible label and count', /feature-request-bot/.test(header?.textContent || '') && /3/.test(header?.textContent || ''))
+      header.click()
+      await wait(30)
+      ok('Session group collapses', document.querySelectorAll('.watch-row').length === 0)
+      document.querySelector('.session-group-header').click()
+      await wait(30)
+
+      document.querySelector('[data-action="toggle-display-menu"]').click()
+      await wait(30)
+      ok('Customize list opens', /Customize list/.test(document.body.textContent))
+      const sourceBox = document.querySelector('[data-display-field="source"]')
+      sourceBox.checked = true
+      sourceBox.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(30)
+      ok('Source metadata appears when enabled', /CLI \/ Script/.test(document.querySelector('.watch-row-meta')?.textContent || ''))
+      ok('Display preference saves to storage', window.__storageSets.some(x => x.key === 'listDisplay' && x.value.fields.source === true))
+      const density = document.getElementById('display-density')
+      density.value = 'compact'
+      density.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(30)
+      ok('Compact density hides the substance line', !document.querySelector('.watch-row-summary') && !!document.querySelector('.watch-row.density-compact'))
+      const density2 = document.getElementById('display-density')
+      density2.value = 'comfortable'
+      density2.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(30)
+
+      // Arrow key moves both tab and focus.
+      const waitingTab = document.getElementById('watch-tab-waiting')
+      waitingTab.focus()
+      waitingTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await wait(40)
+      ok('Arrow key selects Changed and moves focus', !!document.querySelector('[data-tab="changed"].active') && document.activeElement?.id === 'watch-tab-changed')
+      const cr = document.querySelector('.watch-row')
+      ok('Changed row shows what-changed and success tone', /Checklist now resets/.test(cr?.querySelector('.watch-row-summary')?.textContent || '') && !!cr.querySelector('.watch-icon-badge.tone-success'))
+      ok('Changed uses the same metadata fields', /ClickUp/.test(cr?.querySelector('.watch-row-meta')?.textContent || ''))
+      const search = document.getElementById('search-input')
+      search.value = 'Checklist now resets'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(30)
+      ok('Search matches the what-changed sentence', document.querySelectorAll('.watch-row').length === 1)
+    } else {
+      ok('known scenario', false, scenario)
+    }
+  } catch (err) {
+    ok('driver completed without throwing', false, err && err.stack || err)
+  }
+  const pre = document.createElement('pre')
+  pre.id = 'smoke-result'
+  pre.textContent = JSON.stringify(results)
+  document.body.appendChild(pre)
+})()
+`
+
+const dir = mkdtempSync(join(tmpdir(), 'watches-panel-smoke-'))
+try {
+  for (const f of ['app.js', 'styles.css', 'icons.js']) cpSync(join(repo, 'panel', f), join(dir, f))
+  let html = readFileSync(join(repo, 'panel', 'index.html'), 'utf8')
+  html = html.replace('<script src="./icons.js"></script>', '<script src="./icons.js"></script>\n    <script src="./mock-orca.js"></script>')
+  html = html.replace('</body>', '  <script src="./driver.js"></script>\n  </body>')
+  writeFileSync(join(dir, 'index.html'), html)
+  writeFileSync(join(dir, 'mock-orca.js'), mockOrca)
+  writeFileSync(join(dir, 'driver.js'), driver)
+
+  let failed = 0
+  let total = 0
+  for (const scenario of ['settings', 'list']) {
+    const url = `file://${join(dir, 'index.html')}#${scenario}`
+    const dom = execFileSync(chrome, [
+      '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=500,1200',
+      '--virtual-time-budget=8000', '--dump-dom', url,
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 })
+    const m = dom.match(/<pre id="smoke-result">([\s\S]*?)<\/pre>/)
+    if (!m) throw new Error(`panel-smoke (${scenario}): no result block rendered`)
+    const results = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'))
+    for (const r of results) {
+      total++
+      if (!r.ok) failed++
+      console.log(`${r.ok ? 'PASS' : 'FAIL'} [${scenario}] ${r.name}${r.extra ? ' :: ' + r.extra : ''}`)
+    }
+  }
+  console.log(`\npanel-smoke: ${total - failed}/${total} passed`)
+  if (failed) process.exitCode = 1
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}

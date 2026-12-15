@@ -2,17 +2,17 @@
 
 A custom right-sidebar panel and status bar item for [Orca](https://orca.dev) that shows everything your agents are waiting on — powered by a bundled watcher that runs on your Mac.
 
-| Grouped list & linked sessions | Watch detail & formatted card | Watch settings & API key setup |
+| Customizable list & linked sessions | Watch detail & formatted card | Tabbed settings & source setup |
 | :---: | :---: | :---: |
-| ![Watches list grouped by repo and linked agent sessions](docs/watches-list.png) | ![Watch detail with session controls, summary, and a formatted watch card](docs/watches-detail.png) | ![Watches settings with connected tools and the empty inline ClickUp API key field](docs/watches-settings.png) |
+| ![Watches list with wrapped summaries, metadata, and a labeled session group](docs/watches-list.png) | ![Watch detail with session controls, summary, and a formatted watch card](docs/watches-detail.png) | ![Tabbed Watches settings showing built-in sources and connected Orca connectors](docs/watches-settings.png) |
 
-Screenshots show Watches 0.2.1 with example data.
+Screenshots show Watches 0.3.0 with example data.
 
 ## Get started
 
 Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`.
 
-In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.2.5` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
+In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.3.0` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
 
 Open the Watches panel and choose **Settings → Watcher → Install & start watcher**. Enable the tools you want to watch under **Sources**. For an API key, open the tool’s setup, choose **Save API key**, paste the key into the password field, and click **Save** to store it in macOS Keychain.
 
@@ -59,6 +59,7 @@ The watcher checks every five minutes while your Mac is awake. If you configure 
 
 ```sh
 orca plugin test .          # worker and logic tests (machine mocked out)
+node tests/panel-smoke.mjs  # real panel HTML/CSS/JS driven in headless Chrome (needs Google Chrome or CHROME_BIN)
 orca plugin validate .      # validate manifest and capabilities
 npx -p typescript@5 tsc -p . --noEmit
 orca plugin dev load .      # needs --approve <fingerprint> on first load or capability changes
