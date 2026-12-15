@@ -1423,7 +1423,7 @@
             <div class="session-group ${collapsed ? 'collapsed' : ''}" role="group" aria-label="${groupRows.length} watches in ${esc(label)}">
               <button type="button" class="session-group-header" data-toggle-session-group="${esc(sk)}" aria-expanded="${collapsed ? 'false' : 'true'}" data-focus-key="group:${esc(sk)}">
                 <span class="session-group-label">${uiIcon(collapsed ? 'chevron-right' : 'chevron-down', 12)} <span>${esc(label)}</span></span>
-                <span class="tab-count">${groupRows.length}</span>
+                <span class="group-count" title="${groupRows.length} watch${groupRows.length === 1 ? '' : 'es'}">${groupRows.length}<span class="sr-only"> watches</span></span>
               </button>
               ${collapsed ? '' : `<div class="session-group-rows">
                 ${groupRows.map(renderRowBtn).join('')}
@@ -1456,7 +1456,7 @@
             <div class="repo-group">
               <div class="repo-group-heading">
                 <span>${esc(rp)}</span>
-                <span class="tab-count">${groupRows.length}</span>
+                <span class="group-count" title="${groupRows.length} watch${groupRows.length === 1 ? '' : 'es'}">${groupRows.length}<span class="sr-only"> watches</span></span>
               </div>
               <div class="watch-list" role="list">${renderSessionBlocks(groupRows)}</div>
             </div>
@@ -1882,9 +1882,9 @@
       // Email always says how each inbox is read.
       const mixed = t.id === 'gmail' || new Set(t.children.map(c => c.detail)).size > 1
       return t.children.map(c => c.removable ? `
-        <div class="row" style="gap:6px;">
+        <div class="sub-item-row">
           ${subItem(t, c, c.label, c.detail)}
-          <button type="button" class="btn btn-sm btn-ghost" data-remove-inbox="${esc(c.label)}" data-focus-key="remove-inbox:${esc(c.label)}" aria-label="Remove ${esc(c.label)}" ${state.busy ? 'disabled' : ''}>Remove</button>
+          <button type="button" class="btn btn-sm btn-ghost sub-item-action" data-remove-inbox="${esc(c.label)}" data-focus-key="remove-inbox:${esc(c.label)}" aria-label="Remove ${esc(c.label)}" ${state.busy ? 'disabled' : ''}>Remove</button>
         </div>
       ` : subItem(t, c, c.label, mixed ? c.detail : '')).join('')
     }
@@ -1920,8 +1920,10 @@
     return `
       <label class="sub-item" style="cursor:pointer;">
         <input type="checkbox" class="tool-checkbox" data-sub-parent="${esc(t.id)}" data-sub-id="${esc(c.id)}" data-focus-key="sub:${esc(t.id)}:${esc(c.id)}" ${c.enabled ? 'checked' : ''} />
-        <span>${esc(text)}</span>
-        ${note ? `<span class="muted">· ${esc(note)}</span>` : ''}
+        <span class="sub-item-text">
+          <span class="sub-item-label">${esc(text)}</span>
+          ${note ? `<span class="sub-item-note muted">${esc(note)}</span>` : ''}
+        </span>
       </label>
     `
   }

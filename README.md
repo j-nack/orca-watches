@@ -6,13 +6,13 @@ A custom right-sidebar panel and status bar item for [Orca](https://orca.dev) th
 | :---: | :---: | :---: |
 | ![Watches list with wrapped summaries, metadata, and a labeled session group](docs/watches-list.png) | ![Watch detail with session controls, summary, and a formatted watch card](docs/watches-detail.png) | ![Tabbed Watches settings showing built-in sources and connected Orca connectors](docs/watches-settings.png) |
 
-Screenshots show Watches 0.3.0 with example data.
+Screenshots show Watches 0.3.1 with example data.
 
 ## Get started
 
 Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`.
 
-In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.3.0` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
+In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.3.1` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
 
 Open the Watches panel and choose **Settings → Watcher → Install & start watcher**. Enable the tools you want to watch under **Sources**. For an API key, open the tool’s setup, choose **Save API key**, paste the key into the password field, and click **Save** to store it in macOS Keychain.
 
@@ -33,7 +33,7 @@ The watcher checks every five minutes while your Mac is awake. If you configure 
 
 ## Features
 
-- **Glanceable, customizable list with smart grouping.** Rows show a wrapping title, a short Waiting/What changed sentence, and selected metadata fields; open the sliders button beside search to choose Comfortable or Compact density, title lines, which fields appear (waiting line, times, repo, source), and whether same-session watches are grouped. Status colors are shared across Waiting, Changed, and Ended, and same-session groups have a labeled, collapsible header. Custom SVG tool icons (38-icon public pool, customizable per tool) and **Group by repo** remain available.
+- **Glanceable, customizable list with smart grouping.** Rows show a wrapping title, a short Waiting/What changed sentence, and selected metadata fields; open the sliders button beside search to choose Comfortable or Compact density, title lines, which fields appear (waiting line, times, repo, source), and whether same-session watches are grouped. Status colors are shared across Waiting, Changed, and Ended: the tool icon sits in a status-tinted tile — blue for healthy Waiting, green for Changed, amber for an expired/Given-up watch, red (with a warning icon) when a watch cannot read its tool, and neutral gray for stopped/other Ended watches. Same-session groups have a labeled, collapsible header and a count badge. Custom SVG tool icons (38-icon public pool, customizable per tool) and **Group by repo** remain available.
 - **Short summaries with Primary + Backup models.** Each watch gets a short title, a one-line "waiting for", what changed, and up to four "when it fires" bullets. Pick any model connected in your Orca (**frontier models listed first** — Claude, Codex, Gemini, Grok — followed by other connected models, custom commands, or off) plus a **Backup model** that runs automatically if the primary fails or hits a usage limit.
 - **Inline rename that teaches future summaries.** Click the pencil beside a title to give it your own name; recent renames guide future summary titles automatically.
 - **Watchable tools & connectors Settings.** Settings is organized into Sources, Notifications, Models & agents, Display, and Watcher tabs, with one sticky **Save changes** bar and an unsaved-changes guard. Built-in sources and MCP servers have separate Select all/Clear all controls; sources that need setup or are online-only cannot be enabled accidentally. Scans, custom connectors, alerts, and the watcher diagnostic report live in the tab where they belong. Each tool's SVG icon is customizable.

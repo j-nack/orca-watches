@@ -110,6 +110,7 @@ const driver = String.raw`
       document.querySelector('[data-action="open-settings"]').click()
       await wait(120)
       ok('settings opens on Sources', /Built-in sources/.test(document.querySelector('.settings-panel')?.textContent || ''))
+      ok('source accounts wrap label and note separately', !!document.querySelector('.sub-item-label') && !!document.querySelector('.sub-item-note'))
       ok('setup-needed source checkbox is disabled', document.querySelector('[data-tool-toggle="clickup"]')?.disabled === true)
       ok('online-only/needs-setup disabled while ready sources stay enabled', document.querySelector('[data-tool-toggle="gmail"]')?.disabled === false)
 
@@ -238,6 +239,7 @@ const driver = String.raw`
       ok('Waiting icon uses accent tone', !!rows[0].querySelector('.watch-icon-badge.tone-accent'))
       const header = document.querySelector('.session-group-header')
       ok('Session group has visible label and count', /feature-request-bot/.test(header?.textContent || '') && /3/.test(header?.textContent || ''))
+      ok('Session count is a badged indicator with a clear title', /3/.test(document.querySelector('.session-group-header .group-count')?.textContent || '') && /3 watches/.test(document.querySelector('.session-group-header .group-count')?.getAttribute('title') || ''))
       header.click()
       await wait(30)
       ok('Session group collapses', document.querySelectorAll('.watch-row').length === 0)
