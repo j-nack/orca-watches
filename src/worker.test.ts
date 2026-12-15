@@ -178,6 +178,50 @@ test('open session falls back to unfiltered history when session is indexed unde
   await w.deactivate()
 })
 
+test('open session uses the original chat when an older watch recorded another chat’s terminal', async () => {
+  fakeMachine({
+    '/home/test/.claude/watch/watches/a1b2c3d4.json': JSON.stringify({
+      session_id: 'sess-camera-111',
+      orca: { worktree: 'ws-ops', terminal: 'term_wrong-chat', agent: 'opencode',
+        provider: { key: 'session_id', id: 'sess-wrong-111' } },
+    }),
+  })
+  const w = await mountWorker(main, {
+    host: host({
+      'agents.list': { agents: [{ sessionId: 'sess-wrong-111', terminalId: 'term_wrong-chat' }] },
+      'agent.listSessions': () => ({ truncated: false, sessions: [
+        { sessionId: 'sess-camera-111', agent: 'claude', workspaceId: 'ws-leases', running: false, title: 'Camera', hostId: 'local', branch: null, createdAt: null, updatedAt: 1, messageCount: 1, totalTokens: 1 },
+      ] }),
+      'agent.resume': { terminalId: 'term_camera', started: true },
+      'terminal.focus': { focused: true },
+    }),
+  })
+  await w.request('watches.list', { fresh: true })
+  const opened = await w.request('watches.open', { id: 'a1b2c3d4' })
+  assert.equal(opened.ok, true, JSON.stringify({ opened, row: (await w.request('watches.list', {})).rows[0], history: w.host.callsOf('agent.listSessions'), resumes: w.host.callsOf('agent.resume') }))
+  assert.deepEqual(w.host.callsOf('terminal.focus'), [{ terminalId: 'term_camera' }])
+  assert.deepEqual(w.host.callsOf('agent.resume'), [
+    { workspaceId: 'ws-leases', sessionId: 'sess-camera-111', agent: 'claude' },
+  ])
+  await w.deactivate()
+})
+
+test('open session refuses an older route whose original conversation is missing', async () => {
+  fakeMachine({
+    '/home/test/.claude/watch/watches/a1b2c3d4.json': JSON.stringify({
+      orca: { worktree: 'ws-ops', terminal: 'term_wrong-chat', agent: 'opencode',
+        provider: { key: 'session_id', id: 'sess-wrong-111' } },
+    }),
+  })
+  const w = await mountWorker(main, { host: host({ 'terminal.focus': { focused: true } }) })
+  await w.request('watches.list', { fresh: true })
+  const opened = await w.request('watches.open', { id: 'a1b2c3d4' })
+  assert.equal(opened.ok, false)
+  assert.equal(w.host.callsOf('terminal.focus').length, 0)
+  assert.equal(w.host.callsOf('agent.resume').length, 0)
+  await w.deactivate()
+})
+
 test('save card writes a temporary file, calls edit-card, reports problems and cleans up', async () => {
   const m = fakeMachine()
   const w = await mountWorker(main, { host: host() })
