@@ -1456,7 +1456,7 @@ details.drawer[open] summary {
   z-index: 18;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--w-border);
@@ -1469,11 +1469,20 @@ details.drawer[open] summary {
   font-size: 12px;
   color: var(--w-muted);
 }
-.save-bar.dirty {
+.save-bar.dirty,
+.save-bar.saving {
   border-color: color-mix(in srgb, var(--w-accent) 45%, var(--w-border));
 }
-.save-bar.dirty .save-state {
+.save-bar.dirty .save-state,
+.save-bar.saving .save-state {
   color: var(--w-fg);
+  font-weight: 500;
+}
+.save-bar.error {
+  border-color: color-mix(in srgb, var(--w-danger) 45%, var(--w-border));
+}
+.save-bar.error .save-state {
+  color: var(--w-danger);
   font-weight: 500;
 }
 .field-error {

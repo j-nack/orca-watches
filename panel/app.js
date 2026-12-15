@@ -156,6 +156,10 @@
     settings: null,
     settingsLoading: false,
     settingsDirty: false,
+    settingsRevision: 0,
+    autoSaveTimer: null,
+    autoSaveQueued: false,
+    saveError: '',
     settingsTab: 'sources',
     confirmLeave: false,
     confirmAction: null,
@@ -719,13 +723,23 @@
     return state.settings
   }
 
+  function clearAutoSaveTimer() {
+    if (state.autoSaveTimer != null) {
+      clearTimeout(state.autoSaveTimer)
+      state.autoSaveTimer = null
+    }
+  }
+
   async function openSettings(refreshTools) {
     state.view = 'settings'
+    clearAutoSaveTimer()
+    state.autoSaveQueued = false
     state.note = null
     state.iconPickerTool = ''
     state.confirmLeave = false
     state.confirmAction = null
     state.fieldErrors = {}
+    state.saveError = ''
     if (!state.settings || refreshTools) {
       state.sourceReport = ''
       state.sourceReportAt = 0
@@ -743,30 +757,41 @@
     }
   }
 
-  function markSettingsDirty() {
+  function settingsSaveStatus() {
+    const hasErrors = Object.keys(state.fieldErrors || {}).length > 0
+    if (hasErrors) return { cls: 'error', text: 'Not saved — fix highlighted field' }
+    if (state.saveError) return { cls: 'error', text: 'Not saved — changes weren’t saved' }
+    if (state.busy === 'saveAll' || state.settingsDirty) return { cls: 'saving', text: 'Saving…' }
+    return { cls: '', text: 'All changes saved' }
+  }
+
+  function markSettingsDirty({ immediate = false } = {}) {
     state.settingsDirty = true
+    state.settingsRevision = (state.settingsRevision || 0) + 1
+    state.saveError = ''
     state.confirmLeave = false
+    clearAutoSaveTimer()
+    state.autoSaveTimer = setTimeout(() => {
+      state.autoSaveTimer = null
+      void autoSaveNow()
+    }, immediate ? 0 : 450)
     refreshSaveBar()
   }
 
   function refreshSaveBar() {
     const bar = root && root.querySelector('.save-bar')
     if (!bar) return
-    const dirty = state.settingsDirty || Object.keys(state.fieldErrors || {}).length > 0
-    const saving = state.busy === 'saveAll'
-    bar.classList.toggle('dirty', dirty)
+    const status = settingsSaveStatus()
+    bar.classList.remove('saving', 'error', 'dirty')
+    if (status.cls) bar.classList.add(status.cls)
+    bar.setAttribute('data-save-status', status.cls || 'saved')
     const label = bar.querySelector('.save-state')
-    if (label) label.textContent = saving ? 'Saving changes…' : dirty ? 'Unsaved changes' : 'All changes saved'
-    const btn = bar.querySelector('[data-action="save-all"]')
-    if (btn) btn.disabled = !dirty || saving
+    if (label) label.textContent = status.text
   }
 
-  function leaveSettings() {
-    if (state.settingsDirty) {
-      state.confirmLeave = true
-      render()
-      return
-    }
+  function goToWatchList() {
+    clearAutoSaveTimer()
+    state.autoSaveQueued = false
     state.view = 'list'
     state.selectedId = ''
     state.editOpen = false
@@ -775,6 +800,47 @@
     state.note = null
     state.settingsTab = 'sources'
     state.confirmLeave = false
+    render()
+  }
+
+  async function waitForSettingsIdle(maxMs = 4000) {
+    const start = Date.now()
+    while (state.busy && Date.now() - start < maxMs) await new Promise(resolve => setTimeout(resolve, 40))
+  }
+
+  async function leaveSettings() {
+    clearAutoSaveTimer()
+    if (!state.settingsDirty) return goToWatchList()
+    if (!Object.keys(state.fieldErrors || {}).length) {
+      await waitForSettingsIdle()
+      if (!state.settingsDirty) return goToWatchList()
+      const ok = await autoSaveNow()
+      if (ok && !state.settingsDirty) return goToWatchList()
+    }
+    state.confirmLeave = true
+    render()
+  }
+
+  async function handleSettingsRescan(target) {
+    clearAutoSaveTimer()
+    if (state.view !== 'settings' || !state.settingsDirty) {
+      await openSettings(true)
+      return
+    }
+    if (!Object.keys(state.fieldErrors || {}).length) {
+      await waitForSettingsIdle()
+      if (!state.settingsDirty) { await openSettings(true); return }
+      const ok = await autoSaveNow()
+      if (ok && !state.settingsDirty) { await openSettings(true); return }
+    }
+    state.confirmReturnKey = target ? focusKeyOf(target) : ''
+    state.confirmAction = {
+      kind: 'rescan',
+      id: '',
+      title: 'Discard unsaved changes and rescan?',
+      body: 'Rescanning reloads settings from disk. Unsaved edits on this page will be lost.',
+      confirmLabel: 'Discard and rescan',
+    }
     render()
   }
 
@@ -828,30 +894,44 @@
     render()
   }
 
-  async function saveAllSettings() {
-    if (!state.settings) return
+  async function autoSaveNow() {
+    if (!state.settings) return false
+    if (state.busy) {
+      if (state.busy === 'saveAll') {
+        state.autoSaveQueued = true
+        return false
+      }
+      clearAutoSaveTimer()
+      state.autoSaveTimer = setTimeout(() => {
+        state.autoSaveTimer = null
+        void autoSaveNow()
+      }, 150)
+      return false
+    }
+    clearAutoSaveTimer()
     const errors = validateSettingsDraft()
     state.fieldErrors = errors
     if (Object.keys(errors).length) {
-      const errKeys = Object.keys(errors)
-      state.settingsTab = errKeys.some(k => k.startsWith('summarizer')) ? 'models' : 'notifications'
-      state.note = { tone: 'danger', text: 'Fix the highlighted fields before saving.' }
+      state.settingsDirty = true
+      refreshSaveBar()
       render()
-      return
+      return false
     }
+    const rev = state.settingsRevision
     state.busy = 'saveAll'
-    render()
+    state.autoSaveQueued = false
+    state.saveError = ''
+    refreshSaveBar()
+    let ok = false
     try {
       if (state.settings.engineConfig) {
         const engine = await window.orca.plugin.request('watches.saveEngineConfig', state.settings.engineConfig)
         if (!engine.ok) {
-          state.settingsTab = 'notifications'
           if (/phone_cmd/.test(engine.message)) state.fieldErrors.phoneCmd = engine.message
           else if (/notify_cmd/.test(engine.message)) state.fieldErrors.notifyCmd = engine.message
-          state.note = { tone: 'danger', text: engine.message }
-          state.busy = ''
-          render()
-          return
+          else state.saveError = engine.message
+          state.settingsDirty = true
+          return false
         }
       }
       const o = await window.orca.plugin.request('watches.saveSettings', {
@@ -864,19 +944,37 @@
         statusBarTone: state.settings.statusBarTone,
         statusBarFormat: state.settings.statusBarFormat,
       })
-      if (o.ok) {
-        state.settingsDirty = false
-        state.fieldErrors = {}
-        state.note = { tone: 'success', text: 'All changes saved.' }
-      } else {
+      if (!o.ok) {
+        state.settingsDirty = true
+        state.saveError = o.message
         state.note = { tone: 'danger', text: o.message }
+        return false
       }
+      state.fieldErrors = {}
+      state.saveError = ''
+      if (state.note && state.note.tone === 'danger') state.note = null
+      state.settingsDirty = state.settingsRevision !== rev
+      ok = !state.settingsDirty
     } catch (err) {
-      state.note = { tone: 'danger', text: `Could not save changes: ${String(err && err.message || err).slice(0, 140)}` }
+      state.settingsDirty = true
+      state.saveError = String(err && err.message || err).slice(0, 140)
+      state.note = { tone: 'danger', text: `Could not save changes: ${state.saveError}` }
     } finally {
       state.busy = ''
-      render()
+      refreshSaveBar()
+      if (state.autoSaveQueued && !Object.keys(state.fieldErrors || {}).length) {
+        state.autoSaveQueued = false
+        if (!state.autoSaveTimer) {
+          state.autoSaveTimer = setTimeout(() => {
+            state.autoSaveTimer = null
+            void autoSaveNow()
+          }, 120)
+        }
+      }
+      const needsRender = ok || state.saveError || Object.keys(state.fieldErrors || {}).length || (state.note && state.note.tone === 'danger')
+      if (needsRender && state.view === 'settings') render()
     }
+    return ok
   }
 
   async function pickIcon(toolKey, iconId) {
@@ -2523,14 +2621,10 @@
   }
 
   function renderSaveBar() {
-    const dirty = state.settingsDirty || Object.keys(state.fieldErrors || {}).length > 0
-    const saving = state.busy === 'saveAll'
+    const status = settingsSaveStatus()
     return `
-      <div class="save-bar ${dirty ? 'dirty' : ''}">
-        <span class="save-state">${saving ? 'Saving changes…' : dirty ? 'Unsaved changes' : 'All changes saved'}</span>
-        <button type="button" class="btn btn-sm btn-primary" data-action="save-all" data-focus-key="save-all" ${!dirty || saving ? 'disabled' : ''}>
-          ${uiIcon('check', 13)} Save changes
-        </button>
+      <div class="save-bar ${status.cls}" data-save-status="${status.cls || 'saved'}">
+        <span class="save-state">${esc(status.text)}</span>
       </div>
     `
   }
@@ -2596,7 +2690,7 @@
 
       ${state.confirmLeave ? `
         <div class="callout warning stack-sm" role="alert">
-          <strong>You have unsaved changes.</strong>
+          <strong>Some changes haven’t been saved.</strong>
           <div class="row" style="gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-sm btn-danger-solid" data-action="confirm-leave">Discard and leave</button>
             <button type="button" class="btn btn-sm" data-action="cancel-leave">Keep editing</button>
@@ -2865,7 +2959,7 @@
     const pickTone = target.getAttribute('data-pick-tone')
     if (pickTone && state.settings) {
       state.settings.statusBarTone = pickTone
-      markSettingsDirty()
+      markSettingsDirty({ immediate: true })
       state.toneMenuOpen = false
       render()
       const trigger = root.querySelector('[data-focus-key="tone-trigger"]')
@@ -2903,7 +2997,6 @@
         void persistToolsFromSettings()
         break
       }
-      case 'save-all': void saveAllSettings(); break
       case 'save-any-key': void saveAnyApiKey(); break
       case 'submit-inline-key': void submitInlineKey(); break
       case 'cancel-inline-key': cancelInlineKey(); break
@@ -2922,10 +3015,13 @@
         break
       }
       case 'confirm-leave':
+        clearAutoSaveTimer()
+        state.autoSaveQueued = false
         state.settingsDirty = false
         state.fieldErrors = {}
+        state.saveError = ''
         state.pendingFocusKey = 'open-settings'
-        leaveSettings()
+        goToWatchList()
         break
       case 'cancel-leave':
         state.pendingFocusKey = 'settings-back'
@@ -2953,8 +3049,11 @@
           state.pendingFocusKey = '#abbr-new-long'
           void saveAbbrPairs(pairs, 'Abbreviation removed.')
         } else if (pending.kind === 'rescan') {
+          clearAutoSaveTimer()
+          state.autoSaveQueued = false
           state.settingsDirty = false
           state.fieldErrors = {}
+          state.saveError = ''
           state.confirmLeave = false
           void openSettings(true)
         }
@@ -3040,24 +3139,10 @@
       case 'toggle-tone-menu': state.toneMenuOpen = !state.toneMenuOpen; render(); break
       case 'refresh': void reloadBoard(); break
       case 'open-settings': void openSettings(false); break
-      case 'rescan-tools':
-        if (state.view === 'settings' && state.settingsDirty) {
-          state.confirmReturnKey = focusKeyOf(target)
-          state.confirmAction = {
-            kind: 'rescan',
-            id: '',
-            title: 'Discard unsaved changes and rescan?',
-            body: 'Rescanning reloads settings from disk. Unsaved edits on this page will be lost.',
-            confirmLabel: 'Discard and rescan',
-          }
-          render()
-        } else {
-          void openSettings(true)
-        }
-        break
+      case 'rescan-tools': void handleSettingsRescan(target); break
       case 'close-icon-picker': closeIconPicker(); break
       case 'back-list':
-        if (state.view === 'settings') { leaveSettings(); break }
+        if (state.view === 'settings') { void leaveSettings(); break }
         state.view = 'list'
         state.selectedId = ''
         state.editOpen = false
@@ -3205,16 +3290,16 @@
     }
 
     if (state.settings) {
-      if (el.id === 'set-summarizer') { state.settings.summarizer = el.value; markSettingsDirty(); render(); return }
-      if (el.id === 'set-backup') { state.settings.summarizerBackup = el.value; markSettingsDirty(); render(); return }
-      if (el.id === 'set-agent') { state.settings.reviseAgent = el.value; markSettingsDirty(); return }
-      if (el.id === 'set-sb-tone') { state.settings.statusBarTone = el.value; markSettingsDirty(); return }
-      if (el.id === 'set-sb-format') { state.settings.statusBarFormat = el.value; markSettingsDirty(); return }
+      if (el.id === 'set-summarizer') { state.settings.summarizer = el.value; markSettingsDirty({ immediate: true }); render(); return }
+      if (el.id === 'set-backup') { state.settings.summarizerBackup = el.value; markSettingsDirty({ immediate: true }); render(); return }
+      if (el.id === 'set-agent') { state.settings.reviseAgent = el.value; markSettingsDirty({ immediate: true }); return }
+      if (el.id === 'set-sb-tone') { state.settings.statusBarTone = el.value; markSettingsDirty({ immediate: true }); return }
+      if (el.id === 'set-sb-format') { state.settings.statusBarFormat = el.value; markSettingsDirty({ immediate: true }); return }
       if (state.settings.engineConfig) {
-        if (el.id === 'eng-macos-notify') { state.settings.engineConfig.macosNotify = el.checked; markSettingsDirty(); return }
-        if (el.id === 'eng-orca-wake') { state.settings.engineConfig.orcaWake = el.checked; markSettingsDirty(); return }
-        if (el.id === 'eng-pickup-model') { state.settings.engineConfig.pickupModel = el.value; markSettingsDirty(); return }
-        if (el.id === 'eng-pickup-backup') { state.settings.engineConfig.pickupBackupModel = el.value; markSettingsDirty(); return }
+        if (el.id === 'eng-macos-notify') { state.settings.engineConfig.macosNotify = el.checked; markSettingsDirty({ immediate: true }); return }
+        if (el.id === 'eng-orca-wake') { state.settings.engineConfig.orcaWake = el.checked; markSettingsDirty({ immediate: true }); return }
+        if (el.id === 'eng-pickup-model') { state.settings.engineConfig.pickupModel = el.value; markSettingsDirty({ immediate: true }); return }
+        if (el.id === 'eng-pickup-backup') { state.settings.engineConfig.pickupBackupModel = el.value; markSettingsDirty({ immediate: true }); return }
       }
     }
   })

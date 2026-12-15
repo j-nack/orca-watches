@@ -110,6 +110,7 @@ const driver = String.raw`
       document.querySelector('[data-action="open-settings"]').click()
       await wait(120)
       ok('settings opens on Sources', /Built-in sources/.test(document.querySelector('.settings-panel')?.textContent || ''))
+      ok('settings has auto-save status instead of a Save button', !document.querySelector('[data-action="save-all"]') && document.querySelector('[data-save-status]')?.getAttribute('data-save-status') === 'saved')
       ok('source accounts wrap label and note separately', !!document.querySelector('.sub-item-label') && !!document.querySelector('.sub-item-note'))
       // Icon picker is a modal overlay, not an inline drawer buried under long inbox lists.
       document.querySelector('[data-open-icon-picker="gmail"]').click()
@@ -132,74 +133,21 @@ const driver = String.raw`
       ok('setup-needed source checkbox is disabled', document.querySelector('[data-tool-toggle="clickup"]')?.disabled === true)
       ok('online-only/needs-setup disabled while ready sources stay enabled', document.querySelector('[data-tool-toggle="gmail"]')?.disabled === false)
 
-      // Single save bar: model change -> dirty -> save both stores -> clean.
+      // Changing a model auto-saves both stores with no button press.
       document.querySelector('[data-settings-tab="models"]').click()
       await wait(40)
       ok('Models tab activates', !!document.querySelector('[data-settings-tab="models"].active'))
+      window.__requests.length = 0
       const sum = document.getElementById('set-summarizer')
       sum.value = 'codex'
       sum.dispatchEvent(new Event('change', { bubbles: true }))
-      await wait(20)
-      ok('changing a model marks dirty', document.querySelector('.save-state')?.textContent === 'Unsaved changes')
-      window.__requests.length = 0
-      document.querySelector('[data-action="save-all"]').click()
-      await wait(60)
-      ok('Save changes writes engine + panel settings', window.__requests.some(r => r.type === 'watches.saveEngineConfig') && window.__requests.some(r => r.type === 'watches.saveSettings'))
-      ok('save bar returns to clean', document.querySelector('.save-state')?.textContent === 'All changes saved')
-
-      // Leave guard.
-      const agent = document.getElementById('set-agent')
-      agent.value = 'codex'
-      agent.dispatchEvent(new Event('change', { bubbles: true }))
-      await wait(20)
-      document.querySelector('[data-focus-key="settings-back"]').click()
-      await wait(20)
-      ok('Back with unsaved edits shows guard', /You have unsaved changes/.test(document.body.textContent))
-      document.querySelector('[data-action="cancel-leave"]').click()
-      await wait(20)
-      ok('Cancel leave stays in settings with focus on Back', !!document.querySelector('.settings-tabs') && document.activeElement?.getAttribute('data-focus-key') === 'settings-back')
-      document.querySelector('[data-focus-key="settings-back"]').click()
-      await wait(20)
-      document.querySelector('[data-action="confirm-leave"]').click()
-      await wait(20)
-      ok('Discard leaves settings', !document.querySelector('.settings-tabs') && document.activeElement?.getAttribute('data-focus-key') === 'open-settings')
-
-      // Scope select-all only touches built-in sources.
-      document.querySelector('[data-action="open-settings"]').click()
-      await wait(120)
-      window.__requests.length = 0
-      document.querySelector('[data-tool-scope="builtin"]').click()
-      await wait(30)
-      document.querySelector('[data-tool-scope="builtin"]').click()
-      await wait(30)
-      const scoped = window.__requests.filter(r => r.type === 'watches.saveTools').at(-1)?.input?.enabledTools || []
-      ok('Built-in Select all does not touch MCP tools', scoped.includes('gmail') && !scoped.some(id => id.startsWith('mcp:')) && !scoped.includes('clickup'), JSON.stringify(scoped))
-
-      // Draft survives a reload of tools caused by saving a key.
-      document.querySelector('[data-settings-tab="notifications"]').click()
-      await wait(30)
-      const owns = document.getElementById('eng-own-emails')
-      owns.value = 'draft@example.com'
-      owns.dispatchEvent(new Event('input', { bubbles: true }))
-      await wait(20)
-      document.querySelector('[data-settings-tab="sources"]').click()
-      await wait(30)
-      document.querySelector('[data-expand-tool="clickup"]').click()
-      await wait(30)
-      document.querySelector('[data-setup-key="CLICKUP_API_TOKEN"]').click()
-      await wait(30)
-      const keyInput = document.getElementById('inline-key-secret')
-      keyInput.value = 'fake-key'
-      keyInput.dispatchEvent(new Event('input', { bubbles: true }))
-      document.querySelector('[data-action="submit-inline-key"]').click()
       await wait(90)
-      document.querySelector('[data-settings-tab="notifications"]').click()
-      await wait(30)
-      ok('Unsaved draft survives a settings refresh', document.getElementById('eng-own-emails').value === 'draft@example.com')
-      ok('Save bar remains dirty after refresh', document.querySelector('.save-state')?.textContent === 'Unsaved changes')
-      ok('Persistent live region announces status', /Saved/i.test(document.getElementById('live-region')?.textContent || ''))
+      ok('Model change auto-saves without a button press', window.__requests.some(r => r.type === 'watches.saveEngineConfig') && window.__requests.some(r => r.type === 'watches.saveSettings'))
+      ok('Auto-save status returns to saved', document.querySelector('.save-state')?.textContent === 'All changes saved' && document.querySelector('[data-save-status]')?.getAttribute('data-save-status') === 'saved')
 
       // Test runs the current draft and keeps its drawer open.
+      document.querySelector('[data-settings-tab="notifications"]').click()
+      await wait(30)
       const drawer = document.querySelector('details[data-drawer="phone"]')
       drawer.querySelector('summary').click()
       await wait(30)
@@ -213,16 +161,72 @@ const driver = String.raw`
       ok('Test sends the current phone draft', testReq?.input?.draft?.phoneCmd === '["/bin/echo","draft"]')
       ok('Phone drawer stays open after Test', document.querySelector('details[data-drawer="phone"]')?.open === true)
 
-      // Validation switches to the offending tab and shows an inline error.
+      // Invalid JSON is not auto-saved; it shows inline and in the sticky status instead.
       const phone2 = document.getElementById('eng-phone-cmd')
+      window.__requests.length = 0
       phone2.value = 'not json'
       phone2.dispatchEvent(new Event('input', { bubbles: true }))
-      await wait(20)
-      window.__requests.length = 0
-      document.querySelector('[data-action="save-all"]').click()
-      await wait(30)
+      await wait(600)
       ok('Invalid command shows inline error', /JSON array/.test(document.querySelector('.field-error')?.textContent || ''))
-      ok('Invalid draft does not save', !window.__requests.some(r => r.type === 'watches.saveEngineConfig'))
+      ok('Invalid field does not auto-save', !window.__requests.some(r => r.type === 'watches.saveEngineConfig'))
+      ok('Auto-save status reports the unsaved error', /Not saved/.test(document.querySelector('.save-state')?.textContent || '') && document.querySelector('[data-save-status]')?.getAttribute('data-save-status') === 'error')
+
+      // Rescan with invalid/pending edits asks first.
+      document.querySelector('[data-focus-key="rescan-tools"]').click()
+      await wait(30)
+      ok('Rescan with unsaved invalid edits asks first', /Discard unsaved changes and rescan/.test(document.body.textContent))
+      document.querySelector('[data-action="cancel-confirm"]').click()
+      await wait(30)
+
+      // Back guard for changes that have not been saved.
+      document.querySelector('[data-focus-key="settings-back"]').click()
+      await wait(30)
+      ok('Back with unsaved invalid edits shows guard', /Some changes haven.t been saved/.test(document.body.textContent))
+      document.querySelector('[data-action="cancel-leave"]').click()
+      await wait(30)
+      ok('Cancel leave stays in settings with focus on Back', !!document.querySelector('.settings-tabs') && document.activeElement?.getAttribute('data-focus-key') === 'settings-back')
+      document.querySelector('[data-focus-key="settings-back"]').click()
+      await wait(30)
+      document.querySelector('[data-action="confirm-leave"]').click()
+      await wait(30)
+      ok('Discard leaves settings', !document.querySelector('.settings-tabs') && document.activeElement?.getAttribute('data-focus-key') === 'open-settings')
+
+      // Scope select-all only touches built-in sources.
+      document.querySelector('[data-action="open-settings"]').click()
+      await wait(120)
+      window.__requests.length = 0
+      document.querySelector('[data-tool-scope="builtin"]').click()
+      await wait(30)
+      document.querySelector('[data-tool-scope="builtin"]').click()
+      await wait(30)
+      const scoped = window.__requests.filter(r => r.type === 'watches.saveTools').at(-1)?.input?.enabledTools || []
+      ok('Built-in Select all does not touch MCP tools', scoped.includes('gmail') && !scoped.some(id => id.startsWith('mcp:')) && !scoped.includes('clickup'), JSON.stringify(scoped))
+
+      // Draft survives a reload of tools caused by saving a key, then auto-saves once idle.
+      document.querySelector('[data-settings-tab="notifications"]').click()
+      await wait(30)
+      const owns = document.getElementById('eng-own-emails')
+      owns.value = 'draft@example.com'
+      owns.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(20)
+      document.querySelector('[data-settings-tab="sources"]').click()
+      await wait(20)
+      document.querySelector('[data-expand-tool="clickup"]').click()
+      await wait(20)
+      document.querySelector('[data-setup-key="CLICKUP_API_TOKEN"]').click()
+      await wait(20)
+      const keyInput = document.getElementById('inline-key-secret')
+      keyInput.value = 'fake-key'
+      keyInput.dispatchEvent(new Event('input', { bubbles: true }))
+      document.querySelector('[data-action="submit-inline-key"]').click()
+      await wait(90)
+      document.querySelector('[data-settings-tab="notifications"]').click()
+      await wait(20)
+      ok('Unsaved draft survives a settings refresh', document.getElementById('eng-own-emails').value === 'draft@example.com')
+      ok('Auto-save status is pending/saving after refresh', document.querySelector('.save-state')?.textContent === 'Saving…')
+      ok('Persistent live region announces status', /Saved/i.test(document.getElementById('live-region')?.textContent || ''))
+      await wait(650)
+      ok('Debounced edit auto-saves once idle', (window.__requests.filter(r => r.type === 'watches.saveEngineConfig').at(-1)?.input?.ownEmails === 'draft@example.com') && document.querySelector('.save-state')?.textContent === 'All changes saved')
 
       // Abbreviations modal: focus moves in, delete confirms, cancel restores, close returns focus.
       document.querySelector('[data-settings-tab="display"]').click()
@@ -240,17 +244,6 @@ const driver = String.raw`
       document.querySelector('[data-action="close-abbr-modal"]').click()
       await wait(30)
       ok('Closing dialog returns focus to Manage', document.activeElement?.getAttribute('data-action') === 'open-abbr-modal')
-
-      // Rescan with a dirty draft asks first.
-      document.querySelector('[data-settings-tab="models"]').click()
-      await wait(30)
-      const sum2 = document.getElementById('set-summarizer')
-      sum2.value = 'ollama'
-      sum2.dispatchEvent(new Event('change', { bubbles: true }))
-      await wait(20)
-      document.querySelector('[data-focus-key="rescan-tools"]').click()
-      await wait(30)
-      ok('Rescan with unsaved edits asks first', /Discard unsaved changes and rescan/.test(document.body.textContent))
     } else if (scenario === 'list') {
       const rows = [...document.querySelectorAll('.watch-row')]
       ok('Waiting rows stack title, summary, metadata', rows.length === 3 && !!rows[0].querySelector('.watch-row-summary') && !!rows[0].querySelector('.watch-row-meta'))
