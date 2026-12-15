@@ -17,6 +17,7 @@ import {
   renameGuide, type AgentModelsInput, type RenameExample, cardProblems, counts, firstLine, hashText, ID, matchWorkspace,
   parseAbbreviations, parseSummary, repoOf, revisePrompt, summaryPrompt, SUMMARY_VERSION, toRow,
   type Summary, type Workspace,
+  needsSessionAssignment,
 } from './logic'
 
 export interface RunOptions { input?: string; env?: Record<string, string>; cwd?: string }
@@ -586,12 +587,8 @@ async function open(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
   if (!r) return { ok: false, message: 'That watch is no longer in the list.' }
   if (r.status === 'picking_up') return { ok: false, message: 'The watch is waking that session right now. Try again in a minute.' }
   const rec = await readRecord(id)
-  const orcaRec = (rec?.orca ?? {}) as { terminal?: unknown }
-  if (!r.sessionIds.length && typeof orcaRec.terminal === 'string' && /^term_[A-Za-z0-9-]{1,80}$/.test(orcaRec.terminal)) {
-    try {
-      const f = await orca.host.call('terminal.focus', { terminalId: orcaRec.terminal })
-      if (f.focused) return { ok: true, message: 'Showed the session that started it.' }
-    } catch { /* closed or asleep: go on */ }
+  if (rec && needsSessionAssignment(rec)) {
+    return { ok: false, message: 'This older watch has no verified conversation. Use Switch session to select it.' }
   }
   const storedOwner = typeof rec?.session_id === 'string' ? rec.session_id : ''
   const storedProvider = (rec?.orca as { provider?: { id?: string } } | undefined)?.provider?.id

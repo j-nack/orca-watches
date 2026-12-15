@@ -165,6 +165,14 @@ export function revisePrompt(r: WatchRow, card: string, script: string): string 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+/** Old records without an original conversation can contain a route copied from another chat. */
+export function needsSessionAssignment(rec: Record<string, unknown>): boolean {
+  const orca = (rec.orca ?? {}) as { terminal?: unknown; pane?: unknown; provider?: unknown }
+  const hasRoute = orca.terminal || orca.pane || orca.provider
+  const wasAssigned = Array.isArray(rec.reassigned_history) && rec.reassigned_history.length > 0
+  return !!hasRoute && rec.owner_recorded !== true && !SESSION_ID.test(str(rec.session_id)) && !wasAssigned
+}
+
 /** One row from `watch.py list --json` plus the watch's own record. Null for anything without a valid id. */
 export function toRow(listed: Record<string, unknown>, rec: Record<string, unknown> | null): WatchRow | null {
   const id = str(listed.id)
@@ -173,7 +181,8 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
   const prov = (orca.provider && typeof orca.provider === 'object' ? orca.provider : {}) as Record<string, unknown>
   const recordedOwner = str(rec?.session_id)
   const providerId = str(prov.id)
-  const sessionIds = SESSION_ID.test(recordedOwner) ? [recordedOwner] : [providerId].filter(s => SESSION_ID.test(s))
+  const sessionIds = rec && needsSessionAssignment(rec) ? [] :
+    SESSION_ID.test(recordedOwner) ? [recordedOwner] : [providerId].filter(s => SESSION_ID.test(s))
   const overwrittenRoute = SESSION_ID.test(recordedOwner) && SESSION_ID.test(providerId) && recordedOwner !== providerId
   const status = str(listed.status)
   return {

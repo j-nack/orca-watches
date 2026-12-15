@@ -22,7 +22,7 @@ class WatchRoutingTests(unittest.TestCase):
         self.route = {"agent": "claude", "terminal": "term_original", "worktree": "repo::/test",
                       "provider": {"key": "session_id", "id": "conversation-original"}}
         self.record = {"id": "deadbeef", "status": "open", "what": "a test reply", "session_id": "conversation-original",
-                       "cwd": str(home), "orca": self.route, "waiter_pid": 0}
+                       "cwd": str(home), "orca": self.route, "waiter_pid": 0, "owner_recorded": True}
         watch.save(self.record)
 
     def command(self, *args):
@@ -52,6 +52,25 @@ class WatchRoutingTests(unittest.TestCase):
         self.assertIn("overwritten", reason)
         cli.assert_not_called()
         rpc.assert_not_called()
+
+    def test_legacy_route_without_original_id_cannot_wake(self):
+        record = dict(self.record, session_id="", owner_recorded=False)
+        with patch.object(watch, "_orca") as cli, patch.object(watch, "_orca_rpc") as rpc:
+            self.assertFalse(watch.orca_wake(record, "test pickup")[0])
+        cli.assert_not_called()
+        rpc.assert_not_called()
+
+    def test_legacy_move_to_antigravity_preserves_the_destination(self):
+        sid = "original-antigravity"
+        route = dict(self.route, agent="antigravity", provider={"key": "session_id", "id": sid})
+        record = dict(self.record, session_id=sid, owner_recorded=False, orca=route, reassigned_history=[{}])
+        self.assertEqual(watch.watch_provider(record), {"key": "conversation_id", "id": sid})
+
+    def test_explicit_id_requires_a_destination_agent(self):
+        code, output = self.command("reassign", self.record["id"], "--session-id", "conversation-target")
+        self.assertEqual(code, 1)
+        self.assertIn("destination agent", output)
+        self.assertEqual(watch.load(self.record["id"]), self.record)
 
     def test_explicit_move_retires_the_old_waiter_and_keeps_the_folder(self):
         watch.save(dict(self.record, waiter_pid=1234, waiter_can_move=True))

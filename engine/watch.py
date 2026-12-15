@@ -704,7 +704,7 @@ def cmd_start(a):
          "label": a.label, "card": card_path, "baseline": baseline, "status": "open",
          "created": created, "expires": created + a.days * 86400, "every": every, "pickup": a.pickup,
          "session_id": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-         "cwd": os.getcwd(), "fails": 0, "on_fire_cmd": fire}
+         "cwd": os.getcwd(), "fails": 0, "on_fire_cmd": fire, "owner_recorded": True}
     if nudges:
         w.update(nudge_due=nudges, nudge_days=[int(x) for x in str(a.nudge_after).replace(" ", "").split(",") if x],
                  nudges_done=[])
@@ -1642,15 +1642,42 @@ def agent_session_id(agent=None):
     return ""
 
 
-def watch_provider(w):
+def legacy_claude_owner(w):
+    """The old session_id was Claude's, except when an explicit move recorded another agent."""
     o = w.get("orca") or {}
     sid = str(w.get("session_id") or "")
-    if ORCA_SESSION_ID.fullmatch(sid):
+    if not ORCA_SESSION_ID.fullmatch(sid):
+        return ""
+    provider = o.get("provider") or {}
+    if w.get("reassigned_history") and o.get("agent") not in (None, "claude") and provider.get("id") == sid:
+        return ""
+    return sid
+
+
+def pane_agent_session(o):
+    """The Orca session occupying this pane, which changes when a new terminal chat starts."""
+    if not o.get("pane") or not o.get("worktree"):
+        return ""
+    result = _orca(o, "agent", "list", "--worktree", "id:" + o["worktree"], timeout=10) or {}
+    matches = [a.get("orcaSessionId") for a in result.get("agents") or []
+               if a.get("paneKey") == o["pane"] and a.get("agent") == o.get("agent") and a.get("orcaSessionId")]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def watch_provider(w):
+    o = w.get("orca") or {}
+    sid = legacy_claude_owner(w)
+    if sid:
         return {"key": "session_id", "id": sid}
+    if not w.get("owner_recorded") and not w.get("reassigned_history"):
+        return {}
     prov = o.get("provider") or {}
     if ORCA_SESSION_ID.fullmatch(str(prov.get("id") or "")):
-        return prov
-    return orca_saved_session(o["pane"]) if o.get("pane") else {}
+        key = "conversation_id" if o.get("agent") in ORCA_CONVERSATION_KEY_AGENTS else "session_id"
+        return {"key": key, "id": prov["id"]}
+    if o.get("orca_session") and o["orca_session"] == pane_agent_session(o):
+        return orca_saved_session(o["pane"])
+    return {}
 
 
 def session_may_take(w, current_id, current_orca=None):
@@ -1659,9 +1686,9 @@ def session_may_take(w, current_id, current_orca=None):
         return provider["id"] == current_id
     o = w.get("orca") or {}
     # Until Orca records the conversation id, keep its terminal binding intact.
-    if o.get("pane") or o.get("terminal"):
+    if o.get("pane") or o.get("terminal") or o.get("provider"):
         current_orca = current_orca or {}
-        return all(o.get(k) == current_orca.get(k) for k in ("pane", "terminal", "worktree", "agent"))
+        return bool(o.get("orca_session")) and o["orca_session"] == current_orca.get("orca_session")
     return True
 
 
@@ -1686,6 +1713,10 @@ def orca_session():
     pane = os.environ.get("ORCA_PANE_KEY", "") or f"{t.get('tabId', '')}:{t.get('leafId', '')}"
     if ORCA_PANE_KEY.fullmatch(pane):
         o["pane"] = pane
+        if not o.get("provider"):
+            owner = pane_agent_session(o)
+            if owner:
+                o["orca_session"] = owner
     try:
         o.update(_start_prefs(o))
     except Exception:                    # settings are a nicety; never let them break a start
@@ -1980,7 +2011,7 @@ def orca_wake(w, pickup_path, followup=False):
         return False, "waking Orca sessions is turned off (orca_wake: false)", ""
     prov = watch_provider(w)
     stored = o.get("provider") or {}
-    if w.get("session_id") and ((stored and stored != prov) or o.get("agent") not in (None, "claude")):
+    if legacy_claude_owner(w) and ((stored and stored != prov) or o.get("agent") not in (None, "claude")):
         o = recover_orca_owner(o, prov)
         if not o:
             return False, "the original Orca location was overwritten; re-arm from its conversation", ""
@@ -2046,6 +2077,7 @@ def orca_wake(w, pickup_path, followup=False):
     if ok:
         w["orca"] = dict(o, provider=prov, terminal=new)
         w["orca"].pop("pane", None)  # the new terminal has a different pane
+        w["orca"].pop("orca_session", None)
     return ok, why, new if ok else ""
 
 
@@ -2558,6 +2590,9 @@ def cmd_reassign(a):
         if sid and not ORCA_SESSION_ID.fullmatch(sid):
             print("Invalid destination conversation id.")
             return 1
+        if a.session_id is not None and sid and not (a.agent or "").strip():
+            print("Select the destination agent along with its conversation id (--agent).")
+            return 1
         agent = (a.agent or "").strip() or current.get("agent") or old.get("agent")
         if not agent and sid and os.environ.get("CLAUDE_CODE_SESSION_ID") == sid:
             agent = "claude"
@@ -2566,6 +2601,18 @@ def cmd_reassign(a):
         if terminal and not ORCA_HANDLE.fullmatch(terminal):
             print("Invalid destination terminal.")
             return 1
+        if terminal and not sid and a.session_id is not None:
+            selected = _orca_show(orca, terminal)
+            pane = f"{selected.get('tabId', '')}:{selected.get('leafId', '')}"
+            agent, worktree = selected.get("agentIdentity"), selected.get("worktreeId")
+            if agent and worktree and ORCA_PANE_KEY.fullmatch(pane):
+                orca.update(agent=agent, worktree=worktree, pane=pane)
+                owner = pane_agent_session(orca)
+                if owner:
+                    orca["orca_session"] = owner
+            if not orca.get("orca_session"):
+                print("Orca could not verify the conversation in that terminal. Select a conversation in Watches.")
+                return 1
         if agent and worktree and (sid or terminal):
             orca.update(agent=agent, worktree=worktree, assigned=True, bin=current.get("bin") or old.get("bin"))
             if terminal:
@@ -2582,7 +2629,7 @@ def cmd_reassign(a):
         history = list(w.get("reassigned_history") or [])
         history.append({"at": int(now()), "session_id": previous.get("id", ""), "worktree": old.get("worktree", "")})
         w.update(session_id=sid if not orca or agent == "claude" else "", orca=orca,
-                 reassigned_history=history[-10:], waiter_pid=0, waiter_started="")
+                 owner_recorded=True, reassigned_history=history[-10:], waiter_pid=0, waiter_started="")
         w.pop("host_session", None)
         w.pop("waiter_can_move", None)
         save(w)
