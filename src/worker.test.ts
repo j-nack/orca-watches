@@ -278,6 +278,10 @@ test('summaries: written by the summary command, kept in storage, abbreviated, a
   assert.equal(b.rows[0].summary?.title, 'Gate Co: repair quote for Acme')
   await new Promise(r => setTimeout(r, 20))
   assert.equal(runs.filter(r => r[0].endsWith('/claude')).length, 1)
+  // Saving unrelated settings while the same summarizer values are submitted must not wipe cached summaries.
+  const storedBefore = JSON.stringify(w.host.data().storage.summaries)
+  await w.request('watches.saveSettings', { summarizer: 'haiku', summarizerCommand: '', summarizerBackup: 'none', summarizerBackupCommand: '', statusBarFormat: 'compact' })
+  assert.equal(JSON.stringify(w.host.data().storage.summaries), storedBefore)
   await w.deactivate()
 })
 
@@ -459,6 +463,30 @@ test('status bar respects tone, format, and markSeen unread clearing', async () 
   await w.deactivate()
 })
 
+test('settings: legacy Orca settings migrate into plugin storage and edits stay in the panel store', async () => {
+  fakeMachine()
+  const w = await mountWorker(main, {
+    host: mockHost({
+      results: { 'workspace.list': { workspaces: WORKSPACES, truncated: false }, 'statusBar.update': { ok: true } },
+      settings: { abbreviations: 'Old Phrase=OP', statusBarTone: 'full', summarizer: 'haiku' },
+    }),
+  })
+  const before = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(before.abbreviations, 'Old Phrase=OP')
+  assert.equal(before.statusBarTone, 'full')
+  const saved = await w.request('watches.saveSettings', { abbreviations: 'New Phrase=NP', summarizer: 'off' })
+  assert.equal(saved.ok, true)
+  const stored = w.host.data().storage as Record<string, unknown>
+  assert.equal(stored.legacySettingsMigrated, true)
+  const ps = stored.panelSettings as Record<string, string>
+  assert.equal(ps.abbreviations, 'New Phrase=NP')
+  assert.equal(ps.summarizer, 'off')
+  const after = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(after.abbreviations, 'New Phrase=NP')
+  assert.equal(after.summarizer, 'off')
+  await w.deactivate()
+})
+
 test('settings: tool descriptions, Keychain setupKey allowlist, and guided setupWithAgent', async () => {
   const m = fakeMachine()
   const w = await mountWorker(main, {
@@ -534,6 +562,31 @@ test('engine config: saves alerts, owner identity, pickup models, and tests macO
 
   const testRes = await w.request('watches.testAlert', { channel: 'macos' })
   assert.equal(testRes.ok, true)
+
+  // Testing a command tests the current draft, not only what was saved before.
+  const draftTest = await w.request('watches.testAlert', {
+    channel: 'notify',
+    draft: { notifyCmd: '["/bin/echo","draft"]', phoneCmd: '' },
+  })
+  assert.equal(draftTest.ok, true)
+  const draftRun = m.runs.find(r => r[0] === '/bin/echo')!
+  assert.deepEqual(draftRun.slice(0, 3), ['/bin/echo', 'draft', 'Watches test alert — your notification channel is connected.'])
+  const badDraft = await w.request('watches.testAlert', { channel: 'phone', draft: { phoneCmd: 'not json' } })
+  assert.equal(badDraft.ok, false)
+  assert.match(badDraft.message, /valid JSON array/)
+  const emptyDraft = await w.request('watches.testAlert', { channel: 'phone', draft: { phoneCmd: '   ' } })
+  assert.equal(emptyDraft.ok, false)
+  assert.match(emptyDraft.message, /Enter a phone_cmd command/)
+
+  // Slack tests call slack_dm directly with the draft destination, not a nonexistent notify --message command.
+  const slackDraft = await w.request('watches.testAlert', { channel: 'slack', draft: { slackDmUser: 'U999', alertsChannel: '' } })
+  assert.equal(slackDraft.ok, true)
+  const slackRun = m.runs.find(r => r[0] === '/usr/bin/python3' && r[1] === '-c' && r[2].includes('m.slack_dm'))!
+  assert.ok(slackRun)
+  assert.equal(slackRun[5], 'U999')
+  const slackNoDest = await w.request('watches.testAlert', { channel: 'slack', draft: { slackDmUser: '', alertsChannel: '' } })
+  assert.equal(slackNoDest.ok, false)
+  assert.match(slackNoDest.message, /Slack User ID or Alerts Channel ID/)
   await w.deactivate()
 })
 
@@ -802,20 +855,20 @@ test('settings: Quo shows only for someone who has it', async () => {
   assert.equal(await has({ composio: [{ id: 'openphone:a', toolkit: 'openphone', name: 'OpenPhone', account: 'a' }] }), true)
 })
 
-test('settings: hiding a tool unticks it, and showing it brings the row back', async () => {
+test('settings: hiding a tool is reversible and keeps its enablement and account choices', async () => {
   const written: Record<string, string> = {}
   toolHost(written)
   const w = await mountWorker(main, { host: host() })
-  await w.request('watches.saveTools', { enabledTools: ['command', 'clickup'], enabledSubItems: {} })
+  await w.request('watches.saveTools', { enabledTools: ['command', 'clickup'], enabledSubItems: { clickup: ['clickup:one'] } })
   const get = async () => (await w.request('watches.getSettings', { refreshTools: true })).tools.find(t => t.id === 'clickup')!
   await w.request('watches.setHidden', { id: 'clickup', hidden: true })
-  assert.deepEqual([(await get()).hidden, (await get()).enabled], [true, false])
-  assert.deepEqual(JSON.parse(written[`${HOME_DIR}/config.json`]).watch_allowed_tools, ['command'])
-  // ticking something else afterwards does not forget what is hidden
-  await w.request('watches.saveTools', { enabledTools: ['command'], enabledSubItems: {} })
+  assert.deepEqual([(await get()).hidden, (await get()).enabled], [true, true])
+  assert.deepEqual(JSON.parse(written[`${HOME_DIR}/config.json`]).watch_allowed_tools, ['command', 'clickup'])
+  // saving something else afterwards does not forget what is hidden or enabled
+  await w.request('watches.saveTools', { enabledTools: ['command', 'clickup'], enabledSubItems: { clickup: ['clickup:one'] } })
   assert.equal((await get()).hidden, true)
   await w.request('watches.setHidden', { id: 'clickup', hidden: false })
-  assert.equal((await get()).hidden, false)
+  assert.deepEqual([(await get()).hidden, (await get()).enabled], [false, true])
 })
 
 test('backup: choices are copied to the watch folder and read back into an empty install', async () => {

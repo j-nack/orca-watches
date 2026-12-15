@@ -197,8 +197,9 @@ async function statusBar(orca: OrcaWorkerApi, b: Board): Promise<void> {
   const broken = b.rows.some(r => r.status === 'open' && r.fails >= 6)
   const cutoff = Math.max(Date.now() - 86_400_000, seenChangedAt)
   const recent = b.rows.filter(r => r.bucket === 'changed' && (r.fired ?? 0) * 1000 > cutoff && !hidden.includes(r.id)).length
-  const toneMode = String((await setting(orca, 'statusBarTone')) ?? 'neutral-alerts') as StatusBarToneMode
-  const format = String((await setting(orca, 'statusBarFormat')) ?? 'full') as StatusBarFormat
+  const ps = await panelSettings(orca)
+  const toneMode = String(ps.statusBarTone ?? 'neutral-alerts') as StatusBarToneMode
+  const format = String(ps.statusBarFormat ?? 'full') as StatusBarFormat
 
   let text = c.waiting === 0 ? 'No watches' : `${c.waiting} waiting`
   if (format === 'compact') {
@@ -271,16 +272,82 @@ async function safe<T>(f: () => Promise<T>, fallback: T, orca?: OrcaWorkerApi): 
   try { return await f() } catch (err) { orca?.log(`read failed: ${String(err).slice(0, 160)}`); return fallback }
 }
 
+// The panel is the one canonical settings surface. Values live in plugin storage; the first
+// read after upgrading copies any value left in Orca's legacy declared-settings store once.
+let settingsMutation: Promise<unknown> = Promise.resolve()
+function withSettingsMutation<T>(work: () => Promise<T>): Promise<T> {
+  const next = settingsMutation.then(work, work)
+  settingsMutation = next.then(() => undefined, () => undefined)
+  return next
+}
+
+async function readPanelSettingsUnlocked(orca: OrcaWorkerApi): Promise<Record<string, string>> {
+  let raw: unknown = null
+  try {
+    raw = await orca.storage.get('panelSettings')
+  } catch (err) {
+    orca.log(`could not read panel settings: ${String(err).slice(0, 160)}`)
+    return {}
+  }
+  const out: Record<string, string> = {}
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const k of SETTING_KEYS) {
+      const v = (raw as Record<string, unknown>)[k]
+      if (typeof v === 'string') out[k] = v
+    }
+  }
+  const migrated = await safe(() => orca.storage.get('legacySettingsMigrated'), false, orca) === true
+  if (migrated) return out
+  let legacyOk = true
+  let changed = false
+  for (const k of SETTING_KEYS) {
+    if (typeof out[k] === 'string') continue
+    try {
+      const legacy = await orca.settings.get(k)
+      if (typeof legacy === 'string') {
+        out[k] = legacy
+        changed = true
+      }
+    } catch {
+      legacyOk = false
+    }
+  }
+  if (changed) {
+    try {
+      await orca.storage.set('panelSettings', out as never)
+    } catch (err) {
+      legacyOk = false
+      orca.log(`could not migrate legacy settings: ${String(err).slice(0, 160)}`)
+    }
+  }
+  if (legacyOk) await safe(() => orca.storage.set('legacySettingsMigrated', true as never), undefined, orca)
+  return out
+}
+
+function panelSettings(orca: OrcaWorkerApi): Promise<Record<string, string>> {
+  return withSettingsMutation(() => readPanelSettingsUnlocked(orca))
+}
+
 async function setting(orca: OrcaWorkerApi, key: string): Promise<unknown> {
-  return safe(() => orca.settings.get(key), undefined, orca)
+  return (await panelSettings(orca))[key]
 }
 
 // ------------------------------------------------------------------------------- backup
 // Orca keeps a plugin's choices in its own folder. A copy goes to the watch folder, so a
 // reinstall (or a copy installed from another place) starts where the last one left off.
 
-const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden'] as const
+const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden', 'listDisplay'] as const
 const SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat'] as const
+const SETTING_DEFAULTS: Record<string, string> = {
+  summarizer: 'haiku',
+  summarizerCommand: '',
+  summarizerBackup: 'none',
+  summarizerBackupCommand: '',
+  abbreviations: '',
+  reviseAgent: 'claude',
+  statusBarTone: 'neutral-alerts',
+  statusBarFormat: 'full',
+}
 const backupPath = () => join(watchHome(), 'panel-settings.json')
 
 let backingUp: Promise<void> = Promise.resolve()
@@ -298,8 +365,9 @@ async function writeBackup(orca: OrcaWorkerApi): Promise<void> {
       if (v !== undefined && v !== null) storage[k] = v
     }
     const settings: Record<string, string> = {}
+    const ps = await panelSettings(orca)
     for (const k of SETTING_KEYS) {
-      const v = await orca.settings.get(k)
+      const v = ps[k]
       if (typeof v === 'string' && v) settings[k] = v
     }
     if (!Object.keys(storage).length && !Object.keys(settings).length) return
@@ -311,8 +379,6 @@ async function writeBackup(orca: OrcaWorkerApi): Promise<void> {
 }
 
 /** Only into an install that has made no choice of its own yet. */
-/** True while the backup is being written into Orca: those are not the person's own changes. */
-let restoring = false
 async function restoreBackup(orca: OrcaWorkerApi): Promise<void> {
   try {
     for (const k of BACKUP_STORAGE) {
@@ -322,20 +388,19 @@ async function restoreBackup(orca: OrcaWorkerApi): Promise<void> {
     const raw = await deps.readText(backupPath())
     if (!raw) return
     const saved = JSON.parse(raw) as { storage?: Record<string, unknown>; settings?: Record<string, unknown> }
-    restoring = true
     for (const k of BACKUP_STORAGE) {
       const v = saved.storage?.[k]
       if (v !== undefined && v !== null) await orca.storage.set(k, v as never)
     }
+    const restoredSettings: Record<string, string> = {}
     for (const k of SETTING_KEYS) {
       const v = saved.settings?.[k]
-      if (typeof v === 'string' && v) await orca.settings.set(k, v)
+      if (typeof v === 'string' && v) restoredSettings[k] = v
     }
+    if (Object.keys(restoredSettings).length) await orca.storage.set('panelSettings', restoredSettings as never)
     orca.log('settings restored from the backup in the watch folder')
   } catch (err) {
     orca.log(`could not restore the settings backup: ${String(err).slice(0, 160)}`)
-  } finally {
-    restoring = false
   }
 }
 
@@ -476,11 +541,12 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
 
 /** Returns [primary, backup?] commands to try in order. */
 async function summarizerChain(orca: OrcaWorkerApi, prompt: string): Promise<{ id: string; argv: string[]; input?: string }[]> {
-  const primaryId = String((await setting(orca, 'summarizer')) ?? 'haiku')
+  const ps = await panelSettings(orca)
+  const primaryId = String(ps.summarizer ?? 'haiku')
   if (primaryId === 'off') return []
-  const primaryCustom = await setting(orca, 'summarizerCommand')
-  const backupId = String((await setting(orca, 'summarizerBackup')) ?? 'none')
-  const backupCustom = await setting(orca, 'summarizerBackupCommand')
+  const primaryCustom = ps.summarizerCommand
+  const backupId = String(ps.summarizerBackup ?? 'none')
+  const backupCustom = ps.summarizerBackupCommand
 
   const chain: { id: string; argv: string[]; input?: string }[] = []
   const p = modelArgv(primaryId, primaryCustom, prompt)
@@ -950,7 +1016,7 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
     const isAgg = isAggregatorName(name)
     let children: ToolSubItem[] | undefined
     let status: WatchToolItem['status'] = transport === 'command' ? 'local-mcp' : 'online-only'
-    let statusNote = transport === 'command' ? 'Local MCP · ready to watch' : 'Online HTTP connector'
+    let statusNote = transport === 'command' ? 'Local MCP · ready to watch' : 'Agent sessions only — not background-watched'
     let description = transport === 'command'
       ? 'Local MCP server on this computer. Each poll starts the server, calls one read-only tool, and stops it. (Note: background MCP polling currently reads ~/.claude.json / .mcp.json.)'
       : 'Online HTTP connector. Background watch scripts cannot wake directly from online-only connectors; use a direct API key or local MCP server instead.'
@@ -1143,15 +1209,9 @@ async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daem
 
 async function getSettings(orca: OrcaWorkerApi): Promise<WatchSettingsState> {
   await ready
-  const [summarizer, summarizerCommand, summarizerBackup, summarizerBackupCommand, abbreviations, reviseAgent, statusBarTone, statusBarFormat, scanned, availableModels, setupRes] = await Promise.all([
-    setting(orca, 'summarizer'),
-    setting(orca, 'summarizerCommand'),
-    setting(orca, 'summarizerBackup'),
-    setting(orca, 'summarizerBackupCommand'),
-    setting(orca, 'abbreviations'),
-    setting(orca, 'reviseAgent'),
-    setting(orca, 'statusBarTone'),
-    setting(orca, 'statusBarFormat'),
+  const ps = await panelSettings(orca)
+  const { summarizer, summarizerCommand, summarizerBackup, summarizerBackupCommand, abbreviations, reviseAgent, statusBarTone, statusBarFormat } = ps
+  const [scanned, availableModels, setupRes] = await Promise.all([
     scanTools(),
     scanModels(),
     deps.run(['/usr/bin/python3', setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
@@ -1192,14 +1252,24 @@ async function saveSettings(
 ): Promise<Outcome> {
   const keys = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat'] as const
   let resetNeeded = false
-  for (const k of keys) {
-    if (patch[k] !== undefined) {
-      await orca.settings.set(k, patch[k] as string)
-      if (k === 'summarizer' || k === 'summarizerCommand' || k === 'summarizerBackup' || k === 'summarizerBackupCommand') {
-        resetNeeded = true
+  let changed = false
+  await withSettingsMutation(async () => {
+    const current = await readPanelSettingsUnlocked(orca)
+    for (const k of keys) {
+      const before = current[k] ?? SETTING_DEFAULTS[k] ?? ''
+      if (patch[k] !== undefined && patch[k] !== before) {
+        current[k] = patch[k] as string
+        changed = true
+        if (k === 'summarizer' || k === 'summarizerCommand' || k === 'summarizerBackup' || k === 'summarizerBackupCommand') {
+          resetNeeded = true
+        }
+      } else if (current[k] === undefined) {
+        current[k] = before
       }
     }
-  }
+    if (changed) await orca.storage.set('panelSettings', current as never)
+  })
+  if (!changed) return { ok: true, message: 'Settings saved.' }
   ready = loadSummaryState(orca)
   await ready
   if (resetNeeded) await resetSummaries(orca)
@@ -1354,20 +1424,20 @@ async function setupCustomKeyInternal(
   return saved
 }
 
-/** Put a tool away, or bring it back. Putting it away unticks it. */
+/** Put a tool away, or bring it back. Visibility is separate from enablement: hiding keeps every choice. */
 async function setHidden(orca: OrcaWorkerApi, input: { id: string; hidden: boolean }): Promise<Outcome> {
   const id = String(input.id || '')
   if (!id) return { ok: false, message: 'Missing tool.' }
   const rest = (toolConfig.hiddenTools ?? []).filter(x => x !== id)
-  const enabledSubItems = { ...toolConfig.enabledSubItems }
-  if (input.hidden) delete enabledSubItems[id]
-  await saveTools(orca, {
-    enabledTools: input.hidden ? toolConfig.enabledTools.filter(x => x !== id) : toolConfig.enabledTools,
-    enabledSubItems,
-  })
   toolConfig = { ...toolConfig, hiddenTools: input.hidden ? [...rest, id] : rest }
   await orca.storage.set('toolConfig', toolConfig as never)
-  return { ok: true, message: input.hidden ? 'Hidden. It is under "Hidden" at the bottom.' : 'Shown again.' }
+  last = { ...last, enabledTools: [...toolConfig.enabledTools] }
+  return {
+    ok: true,
+    message: input.hidden
+      ? 'Hidden. Its watch settings were kept; show it under Hidden anytime.'
+      : 'Shown again with its previous watch settings.',
+  }
 }
 
 // ------------------------------------------------------------------------------- inboxes
@@ -1667,7 +1737,7 @@ async function saveEngineConfig(patch: Partial<AlertAndEngineConfig>): Promise<O
   return { ok: true, message: 'Alerts & engine settings saved.' }
 }
 
-async function testAlert(channel: 'macos' | 'slack' | 'phone' | 'notify'): Promise<Outcome> {
+async function testAlert(channel: 'macos' | 'slack' | 'phone' | 'notify', draft?: Partial<AlertAndEngineConfig>): Promise<Outcome> {
   const msg = 'Watches test alert — your notification channel is connected.'
   if (channel === 'macos') {
     const out = await deps.run(['/usr/bin/osascript', '-e', `display notification "${msg}" with title "Watches"`], 10_000)
@@ -1677,17 +1747,69 @@ async function testAlert(channel: 'macos' | 'slack' | 'phone' | 'notify'): Promi
   }
   if (channel === 'slack') {
     const src = deps.exists(script()) ? script() : bundledScript()
-    const out = await deps.run(['/usr/bin/python3', src, 'notify', '--message', msg], 25_000)
+    const draftDest = draft
+      ? (String(draft.slackDmUser || '').trim() || String(draft.alertsChannel || '').trim())
+      : ''
+    if (draft && !draftDest) return { ok: false, message: 'Enter a Slack User ID or Alerts Channel ID before testing Slack.' }
+    let env: Record<string, string> | undefined
+    let tmpHome = ''
+    let out: { code: number; stdout: string; stderr: string }
+    try {
+      if (draft) {
+        const saved = await deps.readText(join(watchHome(), 'config.json'))
+        let cfg: Record<string, unknown> = {}
+        if (saved) { try { cfg = JSON.parse(saved) } catch { /* ignore */ } }
+        const setOrDelete = (field: string, value: unknown) => {
+          const v = typeof value === 'string' ? value.trim() : ''
+          if (v) cfg[field] = v; else delete cfg[field]
+        }
+        setOrDelete('slack_dm_user', draft.slackDmUser)
+        setOrDelete('alerts_channel', draft.alertsChannel)
+        tmpHome = join(deps.tmp, 'watches-alert-test')
+        try { mkdirSync(tmpHome, { recursive: true }) } catch { /* ignore */ }
+        await deps.writeText(join(tmpHome, 'config.json'), JSON.stringify(cfg, null, 2) + '\n')
+        env = { ...process.env, WATCH_HOME: tmpHome }
+      }
+      const code = [
+        'import importlib.util, sys',
+        'spec = importlib.util.spec_from_file_location("watch", sys.argv[1])',
+        'm = importlib.util.module_from_spec(spec)',
+        'spec.loader.exec_module(m)',
+        'dest = sys.argv[3] or m.config().get("slack_dm_user") or m.config().get("alerts_channel") or None',
+        'm.slack_dm(sys.argv[2], channel=dest, owner_routes=False)',
+      ].join('\n')
+      out = await deps.run(['/usr/bin/python3', '-c', code, src, msg, draftDest], 25_000, env ? { env } : undefined)
+    } catch (err) {
+      return { ok: false, message: `Slack alert failed: ${String(err instanceof Error ? err.message : err).slice(0, 160)}` }
+    } finally {
+      if (tmpHome) await deps.remove(join(tmpHome, 'config.json')).catch(() => undefined)
+    }
     return out.code === 0
       ? { ok: true, message: 'Sent a test alert to Slack.' }
       : { ok: false, message: `Slack alert failed: ${firstLine(out.stderr || out.stdout)}` }
   }
-  const raw = await deps.readText(join(watchHome(), 'config.json'))
-  let cfg: Record<string, unknown> = {}
-  if (raw) { try { cfg = JSON.parse(raw) } catch { /* ignore */ } }
   const field = channel === 'phone' ? 'phone_cmd' : 'notify_cmd'
-  const argv = Array.isArray(cfg[field]) ? (cfg[field] as string[]) : []
-  if (!argv.length) return { ok: false, message: `Save a ${field} command first before testing.` }
+  let argv: string[] = []
+  if (draft) {
+    const key = channel === 'phone' ? 'phoneCmd' : 'notifyCmd'
+    const rawDraft = typeof draft[key] === 'string' ? String(draft[key]).trim() : ''
+    if (!rawDraft) return { ok: false, message: `Enter a ${field} command before testing.` }
+    try {
+      const arr = JSON.parse(rawDraft)
+      if (!Array.isArray(arr) || !arr.length || !arr.every(x => typeof x === 'string')) {
+        return { ok: false, message: `${field} must be a JSON array of strings (e.g. ["/path/to/script", "arg"])` }
+      }
+      argv = arr
+    } catch {
+      return { ok: false, message: `${field} must be a valid JSON array of strings` }
+    }
+  } else {
+    const raw = await deps.readText(join(watchHome(), 'config.json'))
+    let cfg: Record<string, unknown> = {}
+    if (raw) { try { cfg = JSON.parse(raw) } catch { /* ignore */ } }
+    argv = Array.isArray(cfg[field]) ? (cfg[field] as string[]) : []
+    if (!argv.length) return { ok: false, message: `Save a ${field} command first before testing.` }
+  }
   const out = await deps.run([...argv, msg], 25_000)
   return out.code === 0
     ? { ok: true, message: `Sent test alert via ${field}.` }
@@ -1907,7 +2029,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.installDaemon', async () => installDaemon(orca))
   orca.panels.handle('watches.checkSources', async () => checkSources())
   orca.panels.handle('watches.saveEngineConfig', async patch => saveEngineConfig(patch))
-  orca.panels.handle('watches.testAlert', async ({ channel }) => testAlert(channel))
+  orca.panels.handle('watches.testAlert', async ({ channel, draft }) => testAlert(channel, draft))
   orca.panels.handle('watches.listTargets', async () => listTargets(orca))
   orca.panels.handle('watches.reassign', async input => reassignWatch(orca, input))
   orca.panels.handle('watches.markSeen', async () => markSeen(orca))
@@ -1919,21 +2041,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (key === 'hidden') {
       void statusBar(orca, last)
       void ready.then(() => backup(orca))
-    }
-  })
-
-  orca.settings.onDidChange?.(({ key }) => {
-    if (restoring) return
-    void ready.then(() => backup(orca))
-    if (key === 'statusBarTone' || key === 'statusBarFormat') {
-      void statusBar(orca, last)
-      return
-    }
-    if (key === 'abbreviations' || key === 'summarizer' || key === 'summarizerCommand' || key === 'summarizerBackup' || key === 'summarizerBackupCommand') {
-      ready = loadSummaryState(orca)
-      void ready
-        .then(() => (key === 'abbreviations' ? undefined : resetSummaries(orca)))
-        .then(() => refresh(orca, true))
+    } else if (key === 'listDisplay') {
+      void ready.then(() => backup(orca))
     }
   })
 

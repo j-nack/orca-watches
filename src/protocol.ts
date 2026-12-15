@@ -240,7 +240,7 @@ declare module 'orca' {
       output: Outcome
     }
     'watches.testAlert': {
-      input: { channel: 'macos' | 'slack' | 'phone' | 'notify' }
+      input: { channel: 'macos' | 'slack' | 'phone' | 'notify'; draft?: Partial<AlertAndEngineConfig> }
       output: Outcome
     }
     'watches.listTargets': {

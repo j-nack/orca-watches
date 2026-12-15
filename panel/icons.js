@@ -124,6 +124,8 @@
     plus: svg('<path d="M10 4v12M4 10h12"/>'),
     sparkle: svg('<path d="m8.5 3 1.7 4.3 4.3 1.7-4.3 1.7L8.5 15l-1.7-4.3L2.5 9l4.3-1.7Zm6 11.5H18m-1.75-1.75v3.5"/>'),
     external: svg('<path d="M11.5 3.5h5v5m0-5-7 7M8 5H5a1.5 1.5 0 0 0-1.5 1.5V15A1.5 1.5 0 0 0 5 16.5h8.5A1.5 1.5 0 0 0 15 15v-3"/>'),
+    sliders: svg('<path d="M4 6h6m4 0h2M4 10h2m4 0h6M4 14h8m4 0h0"/><circle cx="12" cy="6" r="1.75"/><circle cx="8" cy="10" r="1.75"/><circle cx="14" cy="14" r="1.75"/>'),
+    copy: svg('<rect x="7" y="7" width="9" height="9" rx="1.5"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/>'),
   }));
 
   // Known services take precedence over generic descriptions in a tool key.

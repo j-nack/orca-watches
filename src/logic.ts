@@ -49,42 +49,6 @@ export function left(sec: number | null, nowMs: number): string {
   return `${Math.round(s / 86400)}d left`
 }
 
-export function statusWord(r: WatchRow): string {
-  switch (r.status) {
-    case 'open': return r.fails >= 6 ? 'Cannot read' : 'Waiting'
-    case 'picking_up': return 'Writing up'
-    case 'delivered': return 'Handed to session'
-    case 'picked_up': return 'Written up'
-    case 'stopped': return 'Stopped'
-    case 'expired': return 'Gave up'
-    default: return r.status || 'Unknown'
-  }
-}
-
-export function statusTone(r: WatchRow): 'accent' | 'success' | 'warning' | 'danger' | 'neutral' {
-  if (r.status === 'open') return r.fails >= 6 ? 'danger' : 'accent'
-  if (r.bucket === 'changed') return 'success'
-  if (r.status === 'expired') return 'warning'
-  return 'neutral'
-}
-
-/** The one muted line under a row's title. */
-export function summary(r: WatchRow, nowMs: number): string {
-  const parts = [sourceName(r.source)]
-  if (r.bucket === 'waiting') {
-    if (r.fails >= 6) parts.push('cannot read the tool')
-    else parts.push(`checked ${since(r.lastChecked, nowMs)}`)
-    const l = left(r.expires, nowMs)
-    if (l) parts.push(l)
-  } else if (r.bucket === 'changed') {
-    parts.push(`changed ${since(r.fired, nowMs)}`)
-  } else {
-    parts.push(`${statusWord(r).toLowerCase()} ${since(r.closed ?? r.lastChecked, nowMs)}`)
-  }
-  if (r.repo) parts.push(r.repo)
-  return parts.join(' · ')
-}
-
 export interface Workspace { id: string; name: string; path: string; hostId: string | null; project?: string | null }
 
 /** The local workspace whose folder holds `cwd` (the longest match), or null. */
