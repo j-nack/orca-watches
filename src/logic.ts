@@ -11,14 +11,14 @@ export function bucketOf(status: string): Bucket {
 }
 
 const SOURCES: Record<string, string> = {
-  gmail: 'Email', clickup: 'ClickUp', quo: 'Quo', slack: 'Slack', gchat: 'Google Chat', cubby: 'Cubby', api: 'API',
+  gmail: 'Email', clickup: 'ClickUp', github: 'GitHub', quo: 'Quo', slack: 'Slack', gchat: 'Google Chat', cubby: 'Cubby', api: 'API',
   sheets: 'Sheet', drive: 'Drive', command: 'CLI / Script', mcp: 'Connector',
 }
 export const sourceName = (s: string): string => SOURCES[s] ?? (s ? s[0].toUpperCase() + s.slice(1) : 'Other')
 
 type Icon = 'file-text' | 'check' | 'bell' | 'agent' | 'database' | 'bar-chart-3' | 'folder' | 'terminal' | 'plug' | 'activity'
 const ICONS: Record<string, Icon> = {
-  gmail: 'file-text', clickup: 'check', quo: 'bell', slack: 'agent', gchat: 'agent', cubby: 'database', api: 'plug',
+  gmail: 'file-text', clickup: 'check', github: 'plug', quo: 'bell', slack: 'agent', gchat: 'agent', cubby: 'database', api: 'plug',
   sheets: 'bar-chart-3', drive: 'folder', command: 'terminal', mcp: 'plug',
 }
 export const sourceIcon = (s: string): Icon => ICONS[s] ?? 'activity'
@@ -389,6 +389,7 @@ export function matchBuiltinForMcp(name: string): string {
   const n = name.toLowerCase()
   if (n.includes('gmail') || n.includes('mail')) return 'gmail'
   if (n.includes('clickup')) return 'clickup'
+  if (n.includes('github')) return 'github'
   if (n === 'quo' || n.includes('openphone')) return 'quo'
   if (n.includes('slack')) return 'slack'
   if (n.includes('cubby')) return 'cubby'

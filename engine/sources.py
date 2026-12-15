@@ -1201,6 +1201,207 @@ class GChat(Source):
         return capped(out)
 
 
+# --------------------------------------------------------------------------- GitHub
+GH_TIMEOUT = 30
+
+
+def gh_bin():
+    """The GitHub CLI executable, if one is installed in the usual macOS places or PATH."""
+    env = os.environ.get("WATCH_GH_BIN")
+    if env:
+        return env
+    for p in (os.path.expanduser("~/.local/bin/gh"), "/opt/homebrew/bin/gh", "/usr/local/bin/gh"):
+        if os.path.exists(p):
+            return p
+    import shutil
+    return shutil.which("gh") or ""
+
+
+def gh_api(path):
+    """Read one GitHub API endpoint through the owner's existing `gh` login (GET, read-only).
+    The token stays inside the CLI; this process only ever sees the JSON answer."""
+    exe = gh_bin()
+    if not exe:
+        raise SourceError("GitHub CLI (gh) is not installed on this Mac; install it and run gh auth login")
+    env = dict(os.environ, PATH=":".join([os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin",
+                                           "/usr/local/bin", "/usr/bin", "/bin"]))
+    try:
+        r = subprocess.run([exe, "api", "-X", "GET", path], capture_output=True, text=True, timeout=GH_TIMEOUT,
+                           stdin=subprocess.DEVNULL, env=env)
+    except FileNotFoundError:
+        raise SourceError("GitHub CLI (gh) is not installed on this Mac; install it and run gh auth login")
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SourceError(f"GitHub CLI could not run: {type(e).__name__}")
+    if r.returncode != 0:
+        raise SourceError(f"GitHub CLI could not read {path}: {clip(r.stderr or r.stdout, 300)}")
+    try:
+        return json.loads(r.stdout or "null")
+    except ValueError:
+        raise SourceError(f"GitHub sent an answer that is not JSON for {path}: {clip(r.stdout, 200)}")
+
+
+class GitHub(Source):
+    """target: repo ("owner/name") and issue (an issue or pull-request number). Read-only through
+    the existing GitHub CLI login (`gh auth login`). Watches comments, reviews, review comments,
+    state/labels/assignees/requested reviewers, merge/draft state, and CI checks. The owner's own
+    comments and reviews are left out unless include_own; bot authors unless include_bots."""
+    name = "github"
+
+    def _ids(self):
+        repo = str(self.target.get("repo") or "").strip()
+        issue = str(self.target.get("issue") or "").strip().lstrip("#")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            raise SourceError("GitHub --repo must be owner/name")
+        if not issue.isdigit() or int(issue) <= 0:
+            raise SourceError("GitHub --issue must be an issue or pull-request number")
+        return repo, issue
+
+    def setup(self):
+        repo, issue = self._ids()
+        self.target["repo"], self.target["issue"] = repo, issue
+        return self.target
+
+    def me(self):
+        d = gh_api("user")
+        login = str(d.get("login") or "") if isinstance(d, dict) else ""
+        if not login:
+            raise SourceError("GitHub CLI is not signed in; run gh auth login")
+        return login
+
+    def what(self):
+        return f"GitHub {self.target.get('repo', '')}#{self.target.get('issue', '')}"
+
+    def snapshot(self):
+        repo, num = self._ids()
+        base = f"repos/{repo}"
+        issue = gh_api(f"{base}/issues/{num}")
+        if not isinstance(issue, dict) or not issue.get("number"):
+            raise SourceError(f"GitHub issue or pull request {repo}#{num} was not found")
+        pr = None
+        if issue.get("pull_request"):
+            pr = gh_api(f"{base}/pulls/{num}")
+            if not isinstance(pr, dict):
+                raise SourceError(f"GitHub pull request {repo}#{num} could not be read")
+
+        def listing(path, key=None):
+            d = gh_api(path)
+            if key is not None:
+                d = d.get(key, []) if isinstance(d, dict) else []
+            return d if isinstance(d, list) else []
+
+        comments = listing(f"{base}/issues/{num}/comments?per_page=100")
+        reviews = listing(f"{base}/pulls/{num}/reviews?per_page=100") if pr else []
+        review_comments = listing(f"{base}/pulls/{num}/comments?per_page=100") if pr else []
+        checks = []
+        if pr:
+            sha = str((pr.get("head") or {}).get("sha") or "")
+            if sha:
+                for r in listing(f"{base}/commits/{sha}/check-runs?per_page=100", "check_runs"):
+                    checks.append({
+                        "id": f"run:{r.get('id')}",
+                        "name": str(r.get("name") or "check"),
+                        "status": str(r.get("status") or ""),
+                        "conclusion": str(r.get("conclusion") or ""),
+                    })
+                st = gh_api(f"{base}/commits/{sha}/status")
+                if isinstance(st, dict):
+                    for s in st.get("statuses") or []:
+                        state = str(s.get("state") or "")
+                        checks.append({
+                            "id": f"status:{s.get('context') or 'status'}",
+                            "name": str(s.get("context") or "status"),
+                            "status": "completed" if state in ("success", "failure", "error") else "in_progress",
+                            "conclusion": state,
+                        })
+        checks.sort(key=lambda c: c["id"])
+        return {
+            "repo": repo, "issue": num, "url": str(issue.get("html_url") or ""),
+            "title": str(issue.get("title") or ""), "state": str(issue.get("state") or ""),
+            "is_pr": bool(pr), "merged": bool((pr or {}).get("merged")),
+            "draft": bool((pr or {}).get("draft")),
+            "labels": sorted(str((x or {}).get("name") or "") for x in issue.get("labels") or []),
+            "assignees": sorted(str((x or {}).get("login") or "") for x in issue.get("assignees") or []),
+            "reviewers": sorted(str((x or {}).get("login") or "") for x in (pr or {}).get("requested_reviewers") or []),
+            "comments": [{"id": str(c.get("id")), "by": str((c.get("user") or {}).get("login") or ""),
+                          "by_type": str((c.get("user") or {}).get("type") or "User"),
+                          "text": clip(c.get("body"), 500)} for c in comments],
+            "reviews": [{"id": str(r.get("id")), "by": str((r.get("user") or {}).get("login") or ""),
+                         "by_type": str((r.get("user") or {}).get("type") or "User"),
+                         "state": str(r.get("state") or ""), "text": clip(r.get("body"), 400)} for r in reviews],
+            "review_comments": [{"id": str(c.get("id")), "by": str((c.get("user") or {}).get("login") or ""),
+                                 "by_type": str((c.get("user") or {}).get("type") or "User"),
+                                 "path": str(c.get("path") or ""), "text": clip(c.get("body"), 350)}
+                                for c in review_comments],
+            "checks": checks,
+        }
+
+    def changes(self, base, new):
+        rule = self.opts.get("rule", "any")
+        include_own = bool(self.opts.get("include_own"))
+        include_bots = bool(self.opts.get("include_bots"))
+        own = "" if include_own or rule == "status" or rule == "checks" else self.me()
+
+        def skip(x):
+            if not include_own and x.get("by") == own:
+                return True
+            if not include_bots and (x.get("by_type") == "Bot" or str(x.get("by") or "").endswith("[bot]")):
+                return True
+            return False
+
+        out = []
+        if rule in ("any", "comment"):
+            old_ids = {c["id"] for c in base.get("comments", [])}
+            for c in new.get("comments", []):
+                if c["id"] in old_ids or skip(c):
+                    continue
+                out.append(f"New comment by {c['by'] or 'someone'}: \"{c['text']}\"")
+            old_rc_ids = {c["id"] for c in base.get("review_comments", [])}
+            for c in new.get("review_comments", []):
+                if c["id"] in old_rc_ids or skip(c):
+                    continue
+                where = f" on {c['path']}" if c.get("path") else ""
+                out.append(f"New review comment by {c['by'] or 'someone'}{where}: \"{c['text']}\"")
+        if rule in ("any", "review"):
+            old_reviews = {r["id"]: r for r in base.get("reviews", [])}
+            for r in new.get("reviews", []):
+                if skip(r) or r.get("state") == "PENDING":
+                    continue
+                label = r["state"].replace("_", " ").title() if r.get("state") else "Review"
+                prev = old_reviews.get(r["id"])
+                suffix = f": \"{r['text']}\"" if r.get("text") else ""
+                if not prev:
+                    out.append(f"New review by {r['by'] or 'someone'}: {label}{suffix}")
+                elif prev.get("state") != r["state"] or prev.get("text") != r["text"]:
+                    out.append(f"Review by {r['by'] or 'someone'} updated to {label}{suffix}")
+        if rule in ("any", "status"):
+            if new["title"] != base["title"]:
+                out.append(f"Title changed from \"{base['title']}\" to \"{new['title']}\"")
+            if new["state"] != base["state"]:
+                out.append(f"State changed from {base['state']} to {new['state']}")
+            if new["merged"] and not base["merged"]:
+                out.append("Pull request merged")
+            if new["draft"] != base["draft"]:
+                out.append("Draft state cleared" if not new["draft"] else "Marked as draft")
+            for key, label in (("labels", "Labels"), ("assignees", "Assignees"), ("reviewers", "Reviewers")):
+                old_set, new_set = set(base.get(key, [])), set(new.get(key, []))
+                added, removed = sorted(new_set - old_set), sorted(old_set - new_set)
+                if added:
+                    out.append(f"{label} added: {', '.join(added)}")
+                if removed:
+                    out.append(f"{label} removed: {', '.join(removed)}")
+        if rule in ("any", "checks"):
+            old_checks = {c["id"]: c for c in base.get("checks", [])}
+            for c in new.get("checks", []):
+                if c.get("status") != "completed" or c.get("conclusion") in ("", "skipped", "neutral"):
+                    continue
+                prev = old_checks.get(c["id"])
+                if not prev or prev.get("status") != "completed" or prev.get("conclusion") != c.get("conclusion"):
+                    out.append(f"Check \"{c['name']}\" completed: {c['conclusion']}")
+        if out:
+            out.insert(0, f"GitHub {new['repo']}#{new['issue']} \"{new['title']}\" ({new['url']}):")
+        return capped(out)
+
+
 # --------------------------------------------------------------------------- Command
 COMMAND_TIMEOUT = 180
 
@@ -1378,6 +1579,6 @@ class Api(Source):
         return line_changes("API answer changed (- before, + now):", base["out"], new["out"])
 
 
-SOURCES = {s.name: s for s in (Gmail, ClickUp, Sheets, Drive, Cubby, Quo, Slack, GChat, Command, Api)}
+SOURCES = {s.name: s for s in (Gmail, ClickUp, GitHub, Sheets, Drive, Cubby, Quo, Slack, GChat, Command, Api)}
 
 import mcp_source  # noqa: E402,F401  registers "mcp" (any local connector) in SOURCES itself; last, as it imports this module

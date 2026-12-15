@@ -65,7 +65,9 @@ const settings = () => ({
     { id: 'sheets', name: 'Google Sheets', kind: 'builtin', status: 'needs-setup', statusNote: 'Needs Google sign-in', enabled: false, description: 'Watches Sheets.', setupHint: 'Google sign-in.' },
     { id: 'drive', name: 'Google Drive', kind: 'builtin', status: 'needs-setup', statusNote: 'Needs Google sign-in', enabled: false, description: 'Watches Drive.', setupHint: 'Google sign-in.' },
     { id: 'command', name: 'CLI / Script', kind: 'builtin', status: 'ready', statusNote: 'Local shell commands', enabled: true, description: 'Optional source.', setupHint: 'Built in.' },
-    { id: 'mcp:github', name: 'GitHub', kind: 'mcp', status: 'local-mcp', statusNote: 'Local MCP · ready to watch', enabled: false, description: 'Local MCP.', setupHint: 'Ready.' },
+    { id: 'cubby', name: 'Cubby', kind: 'builtin', status: 'needs-setup', statusNote: 'Needs API key', enabled: false, hidden: true, description: 'Hidden built-in.', setupHint: 'Key.' },
+    { id: 'mcp:github', name: 'GitHub MCP', kind: 'mcp', status: 'local-mcp', statusNote: 'Local MCP · ready to watch', enabled: false, description: 'Local MCP.', setupHint: 'Ready.' },
+    { id: 'mcp:gitlab', name: 'GitLab', kind: 'mcp', status: 'online-only', statusNote: 'Agent sessions only', enabled: false, hidden: true, description: 'Hidden MCP.', setupHint: 'Online.' },
     { id: 'mcp:connect-composio', name: 'Composio', kind: 'mcp', status: 'ready', statusNote: '3 connected accounts across 3 apps', enabled: false, isAggregator: true, description: 'Multi-app connector.', setupHint: 'Save key.', keyName: 'COMPOSIO_CONSUMER_KEY', hasKey: true, children: [
       { id: 'github:alice', label: 'alice@example.com', detail: 'GitHub', enabled: false },
       { id: 'github:bob', label: 'bob@example.com', detail: 'GitHub', enabled: false },
@@ -132,6 +134,11 @@ const driver = String.raw`
       ok('Choosing an icon applies and closes the modal', !document.querySelector('.icon-picker-backdrop') && document.activeElement?.getAttribute('data-focus-key') === 'icon:gmail')
       ok('setup-needed source checkbox is disabled', document.querySelector('[data-tool-toggle="clickup"]')?.disabled === true)
       ok('online-only/needs-setup disabled while ready sources stay enabled', document.querySelector('[data-tool-toggle="gmail"]')?.disabled === false)
+      const hiddenBuiltin = document.querySelector('[data-hidden-scope="builtin"]')
+      const hiddenMcp = document.querySelector('[data-hidden-scope="mcp"]')
+      const connectedHeading = [...document.querySelectorAll('.settings-panel .section-heading')].find(h => /Connected in Orca/.test(h.textContent))
+      ok('Hidden built-ins stay under Built-in sources', !!hiddenBuiltin && !!(hiddenBuiltin.compareDocumentPosition(connectedHeading) & Node.DOCUMENT_POSITION_FOLLOWING))
+      ok('Hidden Orca connectors stay under Connected in Orca', !!hiddenMcp && !!(connectedHeading.compareDocumentPosition(hiddenMcp) & Node.DOCUMENT_POSITION_FOLLOWING))
 
       // Changing a model auto-saves both stores with no button press.
       document.querySelector('[data-settings-tab="models"]').click()

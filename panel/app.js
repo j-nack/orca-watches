@@ -18,6 +18,7 @@
   const SOURCES = {
     gmail: 'Email',
     clickup: 'ClickUp',
+    github: 'GitHub',
     quo: 'Quo',
     slack: 'Slack',
     gchat: 'Google Chat',
@@ -189,7 +190,7 @@
     abbrModalOpen: false,
     abbrSearch: '',
     subQuery: {},
-    showHiddenTools: false,
+    showHiddenTools: { builtin: false, mcp: false },
     mail: { open: false, address: '', via: 'imap', host: '', secret: '', accounts: [] },
     subGroup: 'service',
     abbrNewLong: '',
@@ -2089,14 +2090,15 @@
     `
   }
 
-  function renderHiddenTools(tools) {
+  function renderHiddenTools(tools, scope, label) {
     if (!tools.length) return ''
+    const open = !!state.showHiddenTools[scope]
     return `
-      <div class="stack-sm">
-        <div><button type="button" class="btn btn-sm btn-ghost" data-action="toggle-hidden-tools" aria-expanded="${state.showHiddenTools ? 'true' : 'false'}">
-          <span class="tool-chevron ${state.showHiddenTools ? 'open' : ''}">${uiIcon('chevron-right', 13)}</span> Hidden (${tools.length})
+      <div class="stack-sm" style="margin-top:8px;">
+        <div><button type="button" class="btn btn-sm btn-ghost" data-action="toggle-hidden-tools" data-hidden-scope="${esc(scope)}" data-focus-key="hidden-section:${esc(scope)}" aria-expanded="${open ? 'true' : 'false'}">
+          <span class="tool-chevron ${open ? 'open' : ''}">${uiIcon('chevron-right', 13)}</span> Hidden ${esc(label)} (${tools.length})
         </button></div>
-        ${state.showHiddenTools ? tools.map(t => {
+        ${open ? tools.map(t => {
           const watchable = isWatchableTool(t)
           const watching = watchable && t.enabled
           return `
@@ -2303,6 +2305,7 @@
           <div class="stack-sm" style="margin-top:8px;">
             ${builtins.map(renderToolRow).join('')}
           </div>
+          ${renderHiddenTools(st.tools.filter(t => t.hidden && t.kind === 'builtin'), 'builtin', 'built-in sources')}
         </div>
 
         <div>
@@ -2314,9 +2317,8 @@
             ${renderScopeToggle('mcp', mcps)}
           </div>
           ${mcps.length ? `<div class="stack-sm" style="margin-top:8px;">${mcps.map(renderToolRow).join('')}</div>` : `<div class="muted text-xs" style="margin-top:6px;">No extra MCP servers detected in Orca.</div>`}
+          ${renderHiddenTools(st.tools.filter(t => t.hidden && t.kind === 'mcp'), 'mcp', 'Orca connectors')}
         </div>
-
-        ${renderHiddenTools(st.tools.filter(t => t.hidden))}
 
         <div>
           <button type="button" class="btn btn-sm" data-action="toggle-add-tool" data-focus-key="toggle-add-tool" aria-expanded="${state.showAddTool ? 'true' : 'false'}">
@@ -2982,7 +2984,12 @@
       case 'cancel-add-inbox': state.mail = { open: false, address: '', via: 'imap', host: '', secret: '', accounts: [] }; render(); break
       case 'submit-add-inbox': void addInbox(); break
       case 'find-mail-accounts': void findMailAccounts(); break
-      case 'toggle-hidden-tools': state.showHiddenTools = !state.showHiddenTools; render(); break
+      case 'toggle-hidden-tools': {
+        const scope = target.getAttribute('data-hidden-scope') || 'builtin'
+        state.showHiddenTools = { ...state.showHiddenTools, [scope]: !state.showHiddenTools[scope] }
+        render()
+        break
+      }
       case 'toggle-add-tool': state.showAddTool = !state.showAddTool; render(); break
       case 'select-tool-scope':
       case 'clear-tool-scope': {

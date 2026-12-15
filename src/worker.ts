@@ -781,8 +781,35 @@ interface BuiltinToolSpec {
   keyName?: string
   /** Ready through a saved Google sign-in that serves this. */
   needsGoogle?: 'gmail' | 'drive' | 'chat'
+  /** Ready through an existing GitHub CLI (gh) login on this Mac. */
+  needsGh?: boolean
   description: string
   setupHint: string
+}
+
+interface GitHubCliStatus { installed: boolean; login: string }
+
+/** Read the existing GitHub CLI login without copying its token; only the login name is returned. */
+async function detectGitHubCli(): Promise<GitHubCliStatus> {
+  const gh = findBin('gh')
+  if (!gh) return { installed: false, login: '' }
+  const user = await deps.run([gh, 'api', 'user', '--jq', '.login'], 7000).catch(() => ({ code: -1, stdout: '', stderr: '' }))
+  if (user.code === 0) {
+    const login = String(user.stdout || '').trim().split(/\s+/)[0] || ''
+    if (/^[A-Za-z0-9-]{1,39}$/.test(login)) return { installed: true, login }
+  }
+  // Offline fallback: read the active account recorded by gh locally.
+  const st = await deps.run([gh, 'auth', 'status', '--json', 'hosts'], 4000).catch(() => ({ code: -1, stdout: '', stderr: '' }))
+  if (st.code === 0) {
+    try {
+      const data = JSON.parse(st.stdout) as { hosts?: Record<string, { state?: string; active?: boolean; login?: string }[]> }
+      const entries = Object.values(data.hosts || {}).flat()
+      const pick = entries.find(x => x.active && x.state === 'success') || entries.find(x => x.state === 'success')
+      const login = String(pick?.login || '')
+      if (/^[A-Za-z0-9-]{1,39}$/.test(login)) return { installed: true, login }
+    } catch { /* not logged in or older gh output */ }
+  }
+  return { installed: true, login: '' }
 }
 
 const BUILTIN_TOOLS: BuiltinToolSpec[] = [
@@ -799,6 +826,13 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
     keyName: 'CLICKUP_API_TOKEN',
     description: 'Watches ClickUp tasks for new comments, status moves, assignee changes, or description edits via direct API polling.',
     setupHint: 'Direct API key in macOS Keychain (faster and more reliable than an MCP connector). Create at ClickUp → avatar → Settings → Apps → API Token.',
+  },
+  {
+    id: 'github',
+    name: 'GitHub',
+    needsGh: true,
+    description: 'Watches GitHub issues and pull requests for new comments, reviews, review comments, state/label/assignee changes, and CI check results through the GitHub CLI login on this Mac.',
+    setupHint: 'Uses your existing GitHub CLI login — no key is copied. If it is not signed in, run `gh auth login` in Terminal. Agents pass `--source github --repo OWNER/NAME --issue NUMBER` (issue or pull request; optionally `--rule any|status|comment|review|checks`).',
   },
   {
     id: 'quo',
@@ -883,11 +917,13 @@ const hostOf = (url: string): string => {
 
 async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   let lastScanError = ''
-  const [setupRes, connRes, inboxesRes, mcpRes] = await Promise.all([
+  const ghPromise = detectGitHubCli()
+  const [setupRes, connRes, inboxesRes, mcpRes, gh] = await Promise.all([
     deps.run(['/usr/bin/python3', setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
     deps.run(['/usr/bin/python3', setupScript(), 'setup', 'connections', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
     deps.run(['/usr/bin/python3', setupScript(), 'setup', 'inboxes'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
     deps.run([ORCA_CLI[0], 'mcp', 'list', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    ghPromise,
   ])
 
   const parsedSetup = setupRes.code === 0 ? parseSetupStatus(setupRes.stdout) : { savedKeys: new Set<string>(), googleAccounts: [] }
@@ -977,6 +1013,9 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
       note = ready
         ? (orcaMatch ? 'Key saved · connected in Orca' : 'Key saved')
         : (orcaMatch ? 'Connected in Orca · needs watch key' : 'Needs API key')
+    } else if (bt.needsGh) {
+      ready = !!gh.login
+      note = ready ? `GitHub CLI · @${gh.login}` : (gh.installed ? 'GitHub CLI not signed in' : 'GitHub CLI not installed')
     } else if (bt.needsGoogle) {
       const signIns = google[bt.needsGoogle].length
       const hasGoogle = signIns > 0

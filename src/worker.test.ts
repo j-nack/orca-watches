@@ -669,6 +669,33 @@ test('settings: set-up tools come before ones that need setup', async () => {
   assert.equal(st.tools[0].status, 'ready')
 })
 
+test('settings: an existing GitHub CLI login makes GitHub a ready built-in source', async () => {
+  main.useDeps({
+    home: '/home/test',
+    tmp: '/tmp/test',
+    listDir: () => [],
+    watchDir: () => () => undefined,
+    exists: p => p === '/opt/homebrew/bin/gh',
+    readText: async () => null,
+    writeText: async () => undefined,
+    remove: async () => undefined,
+    append: async () => undefined,
+    run: async argv => {
+      if (argv[0] === '/opt/homebrew/bin/gh' && argv[1] === 'api') return { code: 0, stdout: 'octocat\n', stderr: '' }
+      if (argv[1] === 'mcp') return { code: 0, stdout: JSON.stringify({ result: { servers: [] } }), stderr: '' }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  })
+  const w = await mountWorker(main, { host: host() })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  const gh = st.tools.find(t => t.id === 'github')!
+  assert.equal(gh.kind, 'builtin')
+  assert.equal(gh.status, 'ready')
+  assert.match(gh.statusNote, /GitHub CLI · @octocat/)
+  assert.match(gh.setupHint || '', /gh auth login/)
+  await w.deactivate()
+})
+
 test('settings: Email lists direct and Composio inboxes, and a tick shows under both parents', async () => {
   toolHost({}, { google: 'me@direct.com', composio: [gmailConn('a@x.com'), gmailConn('me@direct.com')] })
   const w = await mountWorker(main, { host: host() })

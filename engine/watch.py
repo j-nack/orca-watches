@@ -10,7 +10,7 @@ leaves the write-up for the next session opened in that folder.
 
 Commands
   start --source S [target flags] --card FILE [--label TEXT] [--every SECONDS]
-        [--days N] [--pickup claude|dm|none] [--rule any|status|comment] [--to STATUS]
+        [--days N] [--pickup claude|dm|none] [--rule any|status|comment|review|checks] [--to STATUS]
       Record a watch and wait in the foreground. Claude runs it with Bash
       run_in_background, so the session is woken when it exits.
       Exit 0 + "CHANGE ARRIVED" / "GAVE UP"; exit 1 + "WATCH BROKEN" when the
@@ -28,6 +28,7 @@ Commands
 Target flags per source
   gmail    --account EMAIL (--thread ID | --message ID | --from ADDRESS)
   clickup  --task ID                       [--rule any|status|comment] [--to STATUS]
+  github   --repo OWNER/NAME --issue NUMBER   [--rule any|status|comment|review|checks]  (issue or pull request; uses gh CLI login)
   sheets   --spreadsheet ID [--range A1]   [--account EMAIL]
   drive    (--folder ID | --file ID)       [--account EMAIL]
   api      --connector NAME [--path P] [--ignore-keys a,b]   (a custom API connector added in the panel)
@@ -542,6 +543,7 @@ def cmd_notify(a, dm=None):
 TARGET_KEYS = {
     "gmail": ("account", "thread", "message", "from"),
     "clickup": ("task",),
+    "github": ("repo", "issue"),
     "sheets": ("spreadsheet", "range", "account"),
     "drive": ("folder", "file", "account"),
     "cubby": ("kind", "id", "facility"),
@@ -555,6 +557,7 @@ TARGET_KEYS = {
 REQUIRED = {
     "gmail": lambda t: t.get("account") and (t.get("thread") or t.get("message") or t.get("from")),
     "clickup": lambda t: t.get("task"),
+    "github": lambda t: t.get("repo") and t.get("issue"),
     "sheets": lambda t: t.get("spreadsheet"),
     "drive": lambda t: bool(t.get("folder")) != bool(t.get("file")),
     "cubby": lambda t: (t.get("kind") in ("lease", "customer") and t.get("id"))
@@ -2490,6 +2493,8 @@ def cmd_check_sources(a):
         "slack": lambda: (lambda d: d if d.get("ok") else (_ for _ in ()).throw(S.SourceError(d.get("error"))))(
             S.http_json("https://slack.com/api/auth.test", headers=S.Slack({}).h())),
     }
+    if S.gh_bin():
+        checks["github"] = lambda: S.GitHub({}).me()
     if not S.read_env_value("CUBBY_READONLY_API_KEY") and not config().get("cubby_api_base"):
         del checks["cubby"]     # not a tool this person uses
     if not S.read_env_value("QUO_API_KEY"):
@@ -2644,10 +2649,10 @@ def main(argv=None):
     s = sub.add_parser("start")
     s.add_argument("--source", required=True, choices=sorted(S.SOURCES))
     for flag in ("account", "thread", "message", "task", "spreadsheet", "range", "folder", "file", "kind", "id",
-                 "facility", "participant", "inbox", "channel", "thread-ts", "cmd",
+                 "facility", "participant", "inbox", "channel", "thread-ts", "cmd", "repo", "issue",
                  "server", "tool", "args", "ignore-keys", "connector", "path", "from", "space"):
         s.add_argument("--" + flag, dest=flag.replace("-", "_"))
-    s.add_argument("--rule", choices=("any", "status", "comment"))
+    s.add_argument("--rule", choices=("any", "status", "comment", "review", "checks"))
     s.add_argument("--to")
     s.add_argument("--include-own", action="store_true", help="count the owner's own changes (tests)")
     s.add_argument("--include-bots", action="store_true", help="count bot messages (tests)")
