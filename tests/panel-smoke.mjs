@@ -35,7 +35,7 @@ const row = (id, o) => ({
 })
 const rows = [
   row('a1', { summary: { title: 'Orca: Descriptive agent tab titles', waiting: 'Reviewing whether the tab title change is ready to ship', onFire: [], changed: '' } }),
-  row('a2', { label: 'Request: OpenCode effort levels', summary: null }),
+  row('a2', { label: 'Request: OpenCode effort levels', summary: null, summaryError: 'antigravity:gemini-4-hydrogen: flags provided but not defined: -m <b id="injected">x</b> ' + 'Z'.repeat(160) }),
   row('a3', { summary: { title: 'Orca: Usage-aware worker picker', waiting: '', onFire: [], changed: '' }, expires: null }),
   row('b1', { bucket: 'changed', status: 'delivered', source: 'clickup', repo: 'studio', expires: null, fired: now - 300, summary: { title: 'ClickUp: Checklist reset on reopen', waiting: '', onFire: [], changed: 'Checklist now resets when a task moves back to To do.' }, sessionIds: ['other-session-1234'] }),
   row('c1', { bucket: 'ended', status: 'expired', source: 'sheets', repo: 'web-app', expires: now - 3600, closed: now - 1800, fired: null, summary: null, sessionIds: [] }),
@@ -94,6 +94,7 @@ window.orca = {
       window.__requests.push({ type, input })
       if (type === 'watches.list') return { rows, repos: ['feature-request-bot', 'studio', 'web-app'], iconOverrides: {}, enabledTools: [], readAt: 1, error: '' }
       if (type === 'watches.getSettings') return settings()
+      if (type === 'watches.detail') return { card: '', pickup: '' }
       return { ok: true, message: 'Saved.', iconOverrides: {} }
     },
   },
@@ -299,6 +300,22 @@ const driver = String.raw`
       search.dispatchEvent(new Event('input', { bubbles: true }))
       await wait(30)
       ok('Search matches the what-changed sentence', document.querySelectorAll('.watch-row').length === 1)
+    } else if (scenario === 'detail') {
+      // A watch whose summary model failed says why (escaped, wrapped); one still waiting for its first summary keeps the old wording.
+      document.querySelector('[data-open-id="a2"]').click()
+      await wait(150)
+      const failed = document.querySelector('.summary-note[data-summary-state="failed"]')
+      ok('Failed summary names the reason and where to fix it', !!failed && /flags provided but not defined/.test(failed.textContent) && /Settings → Models/.test(failed.textContent), failed && failed.textContent.slice(0, 120))
+      ok('The reason is escaped text, not markup', !!failed && !failed.querySelector('#injected') && failed.innerHTML.includes('&lt;b'))
+      ok('A long reason wraps inside the panel', !!failed && failed.scrollWidth <= failed.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1)
+      ok('Failed wording replaces the pending wording', !document.querySelector('.summary-note[data-summary-state="pending"]'))
+      document.querySelector('[data-action="back-list"]').click()
+      await wait(80)
+      const ended = document.querySelector('[data-tab="ended"]')
+      if (ended) { ended.click(); await wait(60) }
+      document.querySelector('[data-open-id="c1"]').click()
+      await wait(150)
+      ok('A watch with no summary and no failure keeps the pending wording', !!document.querySelector('.summary-note[data-summary-state="pending"]') && !document.querySelector('.summary-note[data-summary-state="failed"]'))
     } else {
       ok('known scenario', false, scenario)
     }
@@ -324,7 +341,7 @@ try {
 
   let failed = 0
   let total = 0
-  for (const scenario of ['settings', 'list']) {
+  for (const scenario of ['settings', 'list', 'detail']) {
     const url = `file://${join(dir, 'index.html')}#${scenario}`
     const dom = execFileSync(chrome, [
       '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=500,1200',

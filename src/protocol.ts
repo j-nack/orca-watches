@@ -119,6 +119,8 @@ export interface WatchRow {
   name: string
   /** A short, model-written version for glancing; null until one is made. */
   summary: { title: string; waiting: string; onFire: string[]; changed: string; by?: string } | null
+  /** Why the summary model could not write one, when it tried and failed. Absent while one is pending or exists. */
+  summaryError?: string
   /** Agent session ids the watch recorded (its own conversation id first). */
   sessionIds: string[]
   agent: string

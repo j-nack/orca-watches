@@ -140,6 +140,10 @@ html, body {
   font-size: 12px;
 }
 
+.summary-note {
+  overflow-wrap: anywhere;
+}
+
 /* Buttons */
 button {
   font: inherit;

@@ -1261,10 +1261,11 @@ def _pickup_other_cli(w, agent, model_id, timeout=PICKUP_TIMEOUT):
             return False, "grok CLI not found"
         cmd = [exe, "-p", prompt, "-m", model_id]
     elif agent == "antigravity":
-        exe = _find_cli("agy") or _find_cli("gemini")
+        # agy takes --model (it has no -m); the Gemini CLI does not know Antigravity model ids, so no fallback to it.
+        exe = _find_cli("agy")
         if not exe:
-            return False, "antigravity/gemini CLI not found"
-        cmd = [exe, "-p", prompt, "-m", model_id]
+            return False, "antigravity CLI (agy) not found"
+        cmd = [exe, "-p", prompt, "--model", model_id]
     else:
         return False, f"unsupported pickup agent: {agent}"
     try:
