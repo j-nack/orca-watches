@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import {
   applyCardEdits, classifyAndSortModels, isAggregatorName, matchBuiltinForMcp, parseAbbreviationsCsv,
-  parseCard, parseComposioInboxes, parseSetupStatus, repoOf,
+  parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf,
 } from './logic'
 
 test('parseCard and applyCardEdits update edited sections while preserving untouched ones', () => {
@@ -87,4 +87,12 @@ test('repoOf prefers Orca live workspace name for bots/folder workspaces over ol
   assert.equal(repoOf('/Users/test/.orca/bots/review/watch-scripts', botWs), 'Review Bot')
   const gitWs = { id: 'wt:1', name: 'cubby-calls', path: '/Users/test/ops', hostId: 'local', project: 'ops' }
   assert.equal(repoOf('/Users/test/ops', gitWs), 'ops')
+})
+
+test('parseSummary reads the plain JSON line agy prints (real output, 2026-12-15), with or without a banner line', () => {
+  const real = '{"title": "Gate Co: Gate repair quote", "waiting": "A reply from Sam at Gate Co with the price and a date.", "onFire": ["Read the full email thread", "Draft a reply for you"], "changed": ""}\n'
+  assert.equal(parseSummary(real)?.title, 'Gate Co: Gate repair quote')
+  assert.deepEqual(parseSummary(real)?.onFire, ['Read the full email thread', 'Draft a reply for you'])
+  assert.equal(parseSummary('Using model gemini-4-hydrogen\n' + real)?.title, 'Gate Co: Gate repair quote')
+  assert.equal(parseSummary('flags provided but not defined: -m'), null)
 })

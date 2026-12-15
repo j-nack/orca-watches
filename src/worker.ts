@@ -172,6 +172,7 @@ async function build(orca: OrcaWorkerApi): Promise<Board> {
       const s = sums[row.id]
       // An older summary is better than none while the new one is made.
       row.summary = s?.s ? shorten(s.s) : null
+      if (!s?.s && s?.err) row.summaryError = s.err
       row.name = names[row.id] ?? ''
       rows.push(row)
     }
@@ -251,7 +252,7 @@ async function refresh(orca: OrcaWorkerApi, force = false): Promise<Board> {
 // A short, glanceable version of each watch, written once by a small model (Haiku by default, or any
 // command in Settings, such as a local model) and kept in storage until the watch's text changes.
 
-type Stored = Record<string, { h: string; s?: Summary; failedAt?: number }>
+type Stored = Record<string, { h: string; s?: Summary; failedAt?: number; err?: string }>
 let sums: Stored = {}
 let pairs: [string, string][] = []
 let summarizing = false
@@ -399,6 +400,12 @@ async function restoreBackup(orca: OrcaWorkerApi): Promise<void> {
   }
 }
 
+/** Starting (or updating) the plug-in gives every watch that never got a summary one more try, instead of waiting out the hour.
+ *  In memory only: a watch that already has a summary keeps its retry delay, and saving settings does not come through here. */
+function retryFailedSummaries(): void {
+  for (const e of Object.values(sums)) if (!e.s) delete e.failedAt
+}
+
 async function loadSummaryState(orca: OrcaWorkerApi): Promise<void> {
   const v = await safe(() => orca.storage.get('summaries'), null, orca)
   sums = v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as Stored) : {}
@@ -523,9 +530,10 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
     return { argv: [exe, '-p', prompt, '-m', modelId] }
   }
   if (agent === 'antigravity') {
-    const exe = findBin('agy') || findBin('gemini')
+    // agy takes --model (it has no -m). The Gemini CLI does not know Antigravity model ids, so there is no fallback to it.
+    const exe = findBin('agy')
     if (!exe) return null
-    return { argv: [exe, '-p', prompt, '-m', modelId] }
+    return { argv: [exe, '-p', prompt, '--model', modelId] }
   }
   const exe = findBin('claude')
   if (!exe) return null
@@ -561,7 +569,7 @@ async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupP
   try { mkdirSync(room, { recursive: true }) } catch { /* the run reports it */ }
   const env = { HOME: deps.home, PATH: `${join(deps.home, '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: 'en_US.UTF-8', USER: deps.home.split('/').pop() ?? '' }
 
-  let lastErr = ''
+  const errs: string[] = []
   for (let i = 0; i < chain.length; i++) {
     if (gen !== generation) return false
     const step = chain[i]
@@ -574,12 +582,14 @@ async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupP
       await orca.storage.set('summaries', sums as never)
       return true
     }
-    lastErr = `${step.id}: ${firstLine(out.stderr || out.stdout).slice(0, 140)}`
-    orca.log(`summary attempt failed for ${r.id} (${lastErr})`)
+    const why = `${step.id}: ${firstLine(out.stderr || out.stdout).slice(0, 110)}`
+    errs.push(why)
+    orca.log(`summary attempt failed for ${r.id} (${why})`)
   }
   if (gen !== generation) return false
   const prev = sums[r.id]
-  sums[r.id] = prev?.s ? { h: prev.h, s: prev.s, failedAt: Date.now() } : { h: prev?.h ?? '', failedAt: Date.now() }
+  // The reason is kept only for a watch with no summary at all; one that has an older summary keeps showing it.
+  sums[r.id] = prev?.s ? { h: prev.h, s: prev.s, failedAt: Date.now() } : { h: prev?.h ?? '', failedAt: Date.now(), err: errs.join(' | ').slice(0, 240) }
   await orca.storage.set('summaries', sums as never)
   return false
 }
@@ -592,6 +602,23 @@ async function summarizeMissing(orca: OrcaWorkerApi): Promise<void> {
   try {
     if (Array.isArray(await safe(() => orca.storage.get(FIXTURE), null))) return // check scenarios never call a model
     if (gen !== generation) return
+    // No model command at all (binary missing, bad custom command): say so on each row instead of "on its way". "Off" is the person's choice, not a failure.
+    if (String((await panelSettings(orca)).summarizer ?? 'haiku') !== 'off' && (await summarizerChain(orca, '')).length === 0) {
+      const why = 'no summary model command was found on this Mac'
+      let marked = false
+      for (const r of last.rows) {
+        const s = sums[r.id]
+        if (s?.s || s?.err === why) continue
+        sums[r.id] = { h: s?.h ?? '', failedAt: Date.now(), err: why }
+        r.summaryError = why
+        marked = true
+      }
+      if (marked && gen === generation) {
+        await orca.storage.set('summaries', sums as never)
+        orca.panels.post('watches.changed', last)
+      }
+      return
+    }
     const order = [...last.rows].sort((a, b) => Number(b.bucket === 'waiting') - Number(a.bucket === 'waiting') || (b.started ?? 0) - (a.started ?? 0))
     let changed = false
     for (const r of order) {
@@ -607,9 +634,15 @@ async function summarizeMissing(orca: OrcaWorkerApi): Promise<void> {
         changed = true
         const row = last.rows.find(x => x.id === r.id)
         const s = sums[r.id].s
-        if (row && s) row.summary = shorten(s)
+        if (row && s) { row.summary = shorten(s); row.summaryError = undefined }
         orca.panels.post('watches.changed', last)
       } else if (gen !== generation || (await summarizerChain(orca, '')).length === 0) break // off, stopped, or no command
+      else {
+        // It failed: show the reason on the row now, not at the next refresh.
+        const row = last.rows.find(x => x.id === r.id)
+        const e = sums[r.id]
+        if (row && !e?.s) { row.summaryError = e?.err; orca.panels.post('watches.changed', last) }
+      }
     }
     if (changed && gen === generation) await statusBar(orca, last)
   } finally {
@@ -2080,7 +2113,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  ready = restoreBackup(orca).then(() => loadSummaryState(orca))
+  ready = restoreBackup(orca).then(() => loadSummaryState(orca)).then(retryFailedSummaries)
   // An install with choices but no backup yet gets one now.
   void ready.then(async () => { if (!(await deps.readText(backupPath()))) await backup(orca) })
   void refresh(orca, true)

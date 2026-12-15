@@ -1819,7 +1819,9 @@
           </ul>
         </div>
       ` : ''}
-      ${!r.summary ? `<div class="muted text-xs">Shortened automatically; a clearer summary is on its way.</div>` : ''}
+      ${!r.summary ? (r.summaryError
+        ? `<div class="muted text-xs summary-note" data-summary-state="failed">Shortened automatically. The summary model did not answer (${esc(r.summaryError)}). Check Settings → Models. It tries again about every hour.</div>`
+        : `<div class="muted text-xs summary-note" data-summary-state="pending">Shortened automatically; a clearer summary is on its way.</div>`) : ''}
 
       <div class="stack">
         <details class="drawer">

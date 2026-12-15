@@ -929,3 +929,118 @@ test('backup: an install that has its own choices is left alone', async () => {
   assert.equal(st.tools.find(t => t.id === 'command')!.enabled, true)
   assert.equal(st.tools.find(t => t.id === 'clickup')!.enabled, false)
 })
+
+// ---------------------------------------------------------------- summary command fixes (0.5.1)
+
+type SumRun = (argv: string[]) => { code: number; stdout: string; stderr: string }
+const SUMMARY_OK = '{"title":"Gate Co: quote reply","waiting":"Price and date","onFire":["Send quote"],"changed":""}'
+const sumHost = (settings: Record<string, unknown>, storage: Record<string, unknown> = {}) =>
+  mockHost({ results: { 'workspace.list': { workspaces: WORKSPACES, truncated: false }, 'statusBar.update': { ok: true } }, settings: settings as never, storage: storage as never })
+
+function summaryMachine(bins: string[], responder: { current: SumRun }) {
+  const runs: string[][] = []
+  main.useDeps({
+    home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
+    exists: p => bins.some(b => p === '/home/test/.local/bin/' + b),
+    run: async argv => {
+      runs.push(argv)
+      if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
+      if (/\/(claude|codex|agy|gemini|opencode|grok)$/.test(argv[0])) return responder.current(argv)
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  })
+  return runs
+}
+const settle = async (runs: string[][], bin: RegExp, n = 1) => {
+  for (let i = 0; i < 300 && runs.filter(r => bin.test(r[0])).length < n; i++) await new Promise(r => setTimeout(r, 10))
+  await new Promise(r => setTimeout(r, 80))
+}
+
+test('summaries: Antigravity (agy) is called with --model; its old -m flag is refused', async () => {
+  const responder = { current: ((argv: string[]) => argv.includes('-m')
+    ? { code: 2, stdout: '', stderr: 'flags provided but not defined: -m' }
+    : argv.includes('--model') ? { code: 0, stdout: SUMMARY_OK, stderr: '' } : { code: 1, stdout: '', stderr: 'no model' }) as SumRun }
+  const runs = summaryMachine(['agy'], responder)
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'antigravity:gemini-4-hydrogen', summarizerBackup: 'none' }) })
+  await w.request('watches.list', { fresh: true })
+  await settle(runs, /\/agy$/)
+  const agy = runs.filter(r => r[0].endsWith('/agy'))
+  assert.equal(agy.length, 1)
+  assert.equal(agy[0][agy[0].indexOf('--model') + 1], 'gemini-4-hydrogen')
+  assert.ok(!agy[0].includes('-m'))
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary?.title, 'Gate Co: quote reply')
+  assert.equal(b.rows[0].summary?.by, 'antigravity:gemini-4-hydrogen')
+  assert.ok(!b.rows[0].summaryError)
+  await w.deactivate()
+})
+
+test('summaries: no agy on the machine means no command is run (the Gemini CLI does not know Antigravity model ids) and the row says so', async () => {
+  const responder = { current: (() => ({ code: 0, stdout: SUMMARY_OK, stderr: '' })) as SumRun }
+  const runs = summaryMachine(['gemini'], responder)
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'antigravity:gemini-4-hydrogen', summarizerBackup: 'none' }) })
+  await w.request('watches.list', { fresh: true })
+  await new Promise(r => setTimeout(r, 150))
+  assert.equal(runs.filter(r => r[0].endsWith('/gemini')).length, 0)
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary, null)
+  assert.match(b.rows[0].summaryError ?? '', /no summary model/i)
+  await w.deactivate()
+})
+
+test('summaries: when every model fails the row carries both reasons, and a settings-only save does not retry', async () => {
+  const responder = { current: ((argv: string[]) => argv[0].endsWith('/claude')
+    ? { code: 1, stdout: '', stderr: 'banner\nusage limit reached' }
+    : { code: 1, stdout: '', stderr: 'login required' }) as SumRun }
+  const runs = summaryMachine(['claude', 'codex'], responder)
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'haiku', summarizerBackup: 'codex-luna' }) })
+  await w.request('watches.list', { fresh: true })
+  await settle(runs, /\/codex$/)
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary, null)
+  assert.match(b.rows[0].summaryError ?? '', /usage limit reached/)
+  assert.match(b.rows[0].summaryError ?? '', /login required/)
+  assert.ok(b.rows[0].summaryError!.length <= 260)
+  const calls = runs.filter(r => /\/(claude|codex)$/.test(r[0])).length
+  await w.request('watches.saveSettings', { statusBarFormat: 'compact' })
+  await new Promise(r => setTimeout(r, 100))
+  assert.equal(runs.filter(r => /\/(claude|codex)$/.test(r[0])).length, calls)
+  const again = await w.request('watches.list', { fresh: true })
+  assert.match(again.rows[0].summaryError ?? '', /usage limit reached/)
+  await w.deactivate()
+})
+
+test('summaries: a plug-in restart retries rows that failed earlier, and a success clears the error', async () => {
+  const responder = { current: ((argv: string[]) => ({ code: 1, stdout: '', stderr: 'down' })) as SumRun }
+  const runs = summaryMachine(['claude'], responder)
+  const h = sumHost({ summarizer: 'haiku', summarizerBackup: 'none' }, { summaries: { a1b2c3d4: { h: 'stale', failedAt: Date.now() - 1000 } } })
+  const w = await mountWorker(main, { host: h })
+  await w.request('watches.list', { fresh: true })
+  await settle(runs, /\/claude$/)
+  // 0.5.0 stored a recent failedAt and no reason: the restart must have tried again anyway.
+  assert.equal(runs.filter(r => r[0].endsWith('/claude')).length, 1)
+  assert.match((await w.request('watches.list', { fresh: true })).rows[0].summaryError ?? '', /down/)
+  await w.deactivate()
+  responder.current = () => ({ code: 0, stdout: SUMMARY_OK, stderr: '' })
+  const w2 = await mountWorker(main, { host: h })
+  await w2.request('watches.list', { fresh: true })
+  await settle(runs, /\/claude$/, 2)
+  const b = await w2.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary?.title, 'Gate Co: quote reply')
+  assert.ok(!b.rows[0].summaryError)
+  await w2.deactivate()
+})
+
+test('summaries: a failed refresh keeps the older summary and shows no error', async () => {
+  const responder = { current: (() => ({ code: 1, stdout: '', stderr: 'down' })) as SumRun }
+  const runs = summaryMachine(['claude'], responder)
+  const old = { title: 'Older title', waiting: 'x', onFire: [], changed: '' }
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'haiku', summarizerBackup: 'none' }, { summaries: { a1b2c3d4: { h: 'old-hash', s: old } } }) })
+  await w.request('watches.list', { fresh: true })
+  await settle(runs, /\/claude$/)
+  assert.equal(runs.filter(r => r[0].endsWith('/claude')).length, 1)
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary?.title, 'Older title')
+  assert.ok(!b.rows[0].summaryError)
+  await w.deactivate()
+})
