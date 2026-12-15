@@ -12,7 +12,7 @@ Screenshots show Watches 0.2.1 with example data.
 
 Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`.
 
-In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.2.4` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
+In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.2.5` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
 
 Open the Watches panel and choose **Settings → Install & start watcher**. Enable the tools you want to watch. For an API key, open the tool’s setup, choose **Save API key**, paste the key into the password field, and click **Save** to store it in macOS Keychain.
 
@@ -40,6 +40,7 @@ The watcher checks every five minutes while your Mac is awake. If you configure 
 - **Guided card editing & formatted markdown.** Click **Edit** right in the detail action bar to tweak key sections (*Waiting for*, *When it changes*, *Do without asking*, *Give up*) in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`. Both the Card and Write-up drawers render formatted markdown.
 - **Customizable status bar.** Choose between *Neutral + highlight unread & errors* (default), *Always neutral*, or *Full color*, pick your display format (*Full*, *Compact*, *Count only*, or *Hidden*), and clear unread `· N new` counts automatically when you open the **Changed** tab.
 - **Open session.** Jumps straight to the terminal or agent conversation that started the watch (preferring the watch's own conversation `session_id`), falling back to its workspace.
+- **Conversation ownership.** A watch returns to the conversation that started it, including when Orca puts it to sleep. Use **Switch session** to move a watch deliberately.
 - **Self-contained background watcher.** Bundles the Python watch engine (`engine/`) and agent instructions (`INSTRUCTIONS.md`) directly inside the plugin. New users click **Install & start watcher** in Settings to install the 5-minute background daemon into `~/.watch` (existing `~/.claude/watch` setups continue working automatically with zero downtime) and run **Test all sources** anytime.
 - **Flexible alerts & owner identity.** Zero-config **macOS desktop notifications** work out of the box. Optionally connect a **Slack Bot** (DM + alerts channel + Watch Reader token), route alerts to **Quo, iMessage, Pushover, Discord, or any custom command/webhook**, or add an optional **Healthchecks.io dead-man's-switch** — each with a 1-click **Test** button. Set your own email addresses and Slack user ID so your own messages never trigger a watch.
 - **Closed-session write-ups & Orca session wake.** Automatically reopens sleeping Orca sessions when a watch fires. For closed sessions, pick any Orca-connected model (Claude, Codex, Gemini, OpenCode, Grok) with a backup model for automatic failover.

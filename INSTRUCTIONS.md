@@ -17,3 +17,6 @@ Read `<WATCH_HOME>/config.json`:
 3. Never start a watch without user confirmation. To list, stop, edit, or take over an existing watch into the current session, use `list --json`, `stop <id>`, `edit-card <id> --file <new-card>`, or `reassign <id>`.
 - Email inboxes added in Settings are in `mail_accounts` in config.json and work with `--source gmail --account EMAIL`. Watch a reply with `--message <Message-ID>` (the RFC header, or a Gmail message id for a Gmail inbox), or any new mail from a person with `--from ann@vendor.com` or `--from @vendor.com`.
 - Google Chat replies use `--source gchat --space <ID>` (the `spaces/...` name from your Google Chat tools, or the last part of the chat's web address), with `--thread <ID>` for one thread and `--account EMAIL` when there is more than one Google sign-in. It needs a saved Google sign-in with Chat access.
+
+## Resuming a watch
+A watch belongs to the conversation that started it, including when Orca puts the conversation to sleep. Use `resume <id>` to restart waiting in that conversation. Open another conversation only when the user explicitly moves the watch with **Switch session** or `reassign <id>` from the destination.

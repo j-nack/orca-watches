@@ -587,19 +587,22 @@ async function open(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
   if (r.status === 'picking_up') return { ok: false, message: 'The watch is waking that session right now. Try again in a minute.' }
   const rec = await readRecord(id)
   const orcaRec = (rec?.orca ?? {}) as { terminal?: unknown }
-  if (typeof orcaRec.terminal === 'string' && /^term_[A-Za-z0-9-]{1,80}$/.test(orcaRec.terminal)) {
+  if (!r.sessionIds.length && typeof orcaRec.terminal === 'string' && /^term_[A-Za-z0-9-]{1,80}$/.test(orcaRec.terminal)) {
     try {
       const f = await orca.host.call('terminal.focus', { terminalId: orcaRec.terminal })
       if (f.focused) return { ok: true, message: 'Showed the session that started it.' }
     } catch { /* closed or asleep: go on */ }
   }
-  if (!r.workspaceId) return { ok: false, message: 'Its folder is not an Orca workspace, so there is nothing to open here.' }
+  const storedOwner = typeof rec?.session_id === 'string' ? rec.session_id : ''
+  const storedProvider = (rec?.orca as { provider?: { id?: string } } | undefined)?.provider?.id
+  const overwrittenRoute = storedOwner && storedProvider && storedOwner !== storedProvider
+  if (!r.workspaceId && !overwrittenRoute) return { ok: false, message: 'Its folder is not an Orca workspace, so there is nothing to open here.' }
 
   let why = 'the watch did not record its session'
   if (r.sessionIds.length) {
     const focusRunning = async (wantIds: readonly string[]): Promise<boolean> => {
       try {
-        const agents = (await orca.host.call('agents.list', { workspaceId: r.workspaceId })).agents
+        const agents = (await orca.host.call('agents.list', overwrittenRoute ? {} : { workspaceId: r.workspaceId })).agents
         const a = agents.find(x => x.sessionId && wantIds.includes(x.sessionId) && x.terminalId)
         if (a?.terminalId) return (await orca.host.call('terminal.focus', { terminalId: a.terminalId })).focused
       } catch { /* fall through */ }
@@ -607,9 +610,9 @@ async function open(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
     }
     if (await focusRunning(r.sessionIds)) return { ok: true, message: 'Showed the session that started it.' }
 
-    let sessions: { sessionId: string; agent: string; running: boolean }[] = []
+    let sessions: { sessionId: string; agent: string; running: boolean; workspaceId?: string | null }[] = []
     try {
-      sessions = (await orca.host.call('agent.listSessions', { workspaceId: r.workspaceId, limit: 200 })).sessions
+      if (!overwrittenRoute) sessions = (await orca.host.call('agent.listSessions', { workspaceId: r.workspaceId, limit: 200 })).sessions
     } catch { /* no history access: fall back to the workspace */ }
     let s = sessions.find(x => r.sessionIds.includes(x.sessionId))
     if (!s) {
@@ -618,10 +621,10 @@ async function open(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
         s = all.find(x => r.sessionIds.includes(x.sessionId))
       } catch { /* ignore */ }
     }
-    if (s) {
+    if (s && (!overwrittenRoute || s.workspaceId)) {
       if (s.running && (await focusRunning([s.sessionId]))) return { ok: true, message: 'Showed the session that started it.' }
       try {
-        const res = await orca.host.call('agent.resume', { workspaceId: r.workspaceId, agent: s.agent as never, sessionId: s.sessionId })
+        const res = await orca.host.call('agent.resume', { workspaceId: overwrittenRoute ? s.workspaceId! : r.workspaceId, agent: s.agent as never, sessionId: s.sessionId })
         if (!res.started && (await focusRunning([s.sessionId]))) return { ok: true, message: 'Showed the session that started it.' }
         await orca.host.call('terminal.focus', { terminalId: res.terminalId }).catch(() => undefined)
         return { ok: true, message: 'Reopened the session that started it.' }
@@ -631,6 +634,7 @@ async function open(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
       }
     } else why = 'that session is not in Orca’s history'
   }
+  if (overwrittenRoute) return { ok: false, message: 'Orca could not find the original watch conversation.' }
   try {
     await orca.host.call('workspace.open', { workspaceId: r.workspaceId })
     return { ok: true, message: `Opened its workspace; ${why}.` }
@@ -1791,7 +1795,7 @@ async function listTargets(orca: OrcaWorkerApi): Promise<{ targets: SessionTarge
 
   // 3. Recent sessions from Orca history
   for (const s of recentSessions) {
-    const ws = wsById.get(s.workspaceId)
+    const ws = s.workspaceId ? wsById.get(s.workspaceId) : undefined
     if (!ws || (ws.hostId && ws.hostId !== 'local')) continue
     const name = wsNameOf(ws.id)
     const bot = isBotWs(ws)

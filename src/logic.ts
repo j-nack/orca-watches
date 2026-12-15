@@ -171,7 +171,10 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
   if (!ID.test(id)) return null
   const orca = (rec?.orca && typeof rec.orca === 'object' ? rec.orca : {}) as Record<string, unknown>
   const prov = (orca.provider && typeof orca.provider === 'object' ? orca.provider : {}) as Record<string, unknown>
-  const sessionIds = [str(rec?.session_id), str(prov.id)].filter((s, i, a) => SESSION_ID.test(s) && a.indexOf(s) === i)
+  const recordedOwner = str(rec?.session_id)
+  const providerId = str(prov.id)
+  const sessionIds = SESSION_ID.test(recordedOwner) ? [recordedOwner] : [providerId].filter(s => SESSION_ID.test(s))
+  const overwrittenRoute = SESSION_ID.test(recordedOwner) && SESSION_ID.test(providerId) && recordedOwner !== providerId
   const status = str(listed.status)
   return {
     id,
@@ -198,7 +201,7 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
     name: '',
     summary: null,
     sessionIds,
-    agent: str(orca.agent),
+    agent: overwrittenRoute ? 'claude' : str(orca.agent),
     hasCard: !!str(listed.card),
     hasPickup: !!str(rec?.pickup_file),
   }
