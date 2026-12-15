@@ -6,13 +6,13 @@ A custom right-sidebar panel and status bar item for [Orca](https://orca.dev) th
 | :---: | :---: | :---: |
 | ![Watches list with wrapped summaries, metadata, and a labeled session group](docs/watches-list.png) | ![Watch detail with session controls, summary, and a formatted watch card](docs/watches-detail.png) | ![Tabbed Watches settings showing built-in sources and connected Orca connectors](docs/watches-settings.png) |
 
-Screenshots show Watches 0.3.1 with example data.
+Screenshots show Watches 0.3.2 with example data.
 
 ## Get started
 
 Requires macOS, Orca 1.4.291 or later, and Python 3.9 or later at `/usr/bin/python3`.
 
-In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.3.1` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
+In Orca, open **Settings → Plugins → Add plugin → From a Git URL**. Enter `https://github.com/j-nack/orca-watches#v0.3.2` and review the requested access. Check the [Orca listing page](https://orca.dev/plugins/j-nack/orca-watches) for catalog availability.
 
 Open the Watches panel and choose **Settings → Watcher → Install & start watcher**. Enable the tools you want to watch under **Sources**. For an API key, open the tool’s setup, choose **Save API key**, paste the key into the password field, and click **Save** to store it in macOS Keychain.
 

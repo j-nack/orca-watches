@@ -890,6 +890,17 @@
     if (back) back.focus()
   }
 
+  function closeIconPicker() {
+    const tool = state.iconPickerTool
+    state.iconPickerTool = ''
+    state.iconPickerQuery = ''
+    render()
+    if (tool) {
+      const back = root.querySelector(`[data-focus-key="icon:${String(tool).replace(/"/g, '\\"')}"]`)
+      if (back) back.focus()
+    }
+  }
+
   function openKeyPrompt(keyName) {
     if (!keyName) return
     if (state.keyPromptKey === keyName) {
@@ -1789,21 +1800,34 @@
       : pool
 
     return `
-      <div class="icon-picker stack-sm">
-        <div class="row-between">
-          <span class="text-xs" style="font-weight:600;">Choose icon for ${esc(toolName)}</span>
-          <div class="row">
-            <button type="button" class="btn btn-ghost text-xs" style="height:22px;padding:0 6px;" data-pick-icon="" data-pick-tool="${esc(toolKey)}">Reset</button>
-            <button type="button" class="icon-btn" style="width:22px;height:22px;" data-action="close-icon-picker" aria-label="Close icon picker">${uiIcon('x', 13)}</button>
+      <div class="modal-backdrop icon-picker-backdrop" role="dialog" aria-modal="true" aria-label="Choose icon for ${esc(toolName)}">
+        <div class="modal-sheet icon-picker-sheet">
+          <div class="modal-header">
+            <div class="row" style="min-width:0;gap:6px;">
+              <strong style="font-size:14px;white-space:nowrap;">Choose icon</strong>
+              <span class="muted text-xs" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">for ${esc(toolName)}</span>
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-ghost text-xs" style="height:26px;padding:0 6px;" data-pick-icon="" data-pick-tool="${esc(toolKey)}">Reset</button>
+              <button type="button" class="icon-btn" data-action="close-icon-picker" aria-label="Close icon picker">${uiIcon('x', 15)}</button>
+            </div>
           </div>
-        </div>
-        <input class="input" type="search" id="icon-search-input" placeholder="Search icons (mail, chat, github, sheet…)" value="${esc(state.iconPickerQuery)}" />
-        <div class="icon-grid">
-          ${filtered.map(it => `
-            <button type="button" class="icon-choice ${it.id === currentId ? 'selected' : ''}" data-pick-tool="${esc(toolKey)}" data-pick-icon="${esc(it.id)}" title="${esc(it.label)} (${esc(it.category)})" aria-label="${esc(it.label)}">
-              ${lib.renderIcon(it.id, { size: 16 })}
-            </button>
-          `).join('')}
+          <div class="modal-body stack-sm">
+            <input class="input" type="search" id="icon-search-input" placeholder="Search icons (mail, chat, github, sheet…)" aria-label="Search icons" value="${esc(state.iconPickerQuery)}" />
+            ${filtered.length ? `
+              <div class="icon-grid" role="group" aria-label="Available icons">
+                ${filtered.map(it => `
+                  <button type="button" class="icon-choice ${it.id === currentId ? 'selected' : ''}" data-pick-tool="${esc(toolKey)}" data-pick-icon="${esc(it.id)}" title="${esc(it.label)} (${esc(it.category)})" aria-label="${esc(it.label)}" aria-pressed="${it.id === currentId ? 'true' : 'false'}">
+                    ${lib.renderIcon(it.id, { size: 17 })}
+                  </button>
+                `).join('')}
+              </div>
+            ` : `<div class="muted text-xs" style="padding:12px 4px;">No icons match that search.</div>`}
+          </div>
+          <div class="modal-footer">
+            <span class="muted text-xs">Click an icon to apply it.</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-action="close-icon-picker">Close</button>
+          </div>
         </div>
       </div>
     `
@@ -1817,7 +1841,6 @@
       'online-only': { cls: 'badge-muted', text: 'Agent only' },
     }
     const st = statusMap[t.status] || statusMap['online-only']
-    const pickerOpen = state.iconPickerTool === t.id
     const expanded = state.expandedTool === t.id
     const watchable = isWatchableTool(t)
     const enabled = watchable && t.enabled
@@ -1870,7 +1893,6 @@
             ${t.id === 'gmail' ? renderAddInbox() : ''}
           </div>
         ` : ''}
-        ${pickerOpen ? renderIconPicker(t.id, t.name) : ''}
       </div>
     `
   }
@@ -2603,6 +2625,7 @@
       ${renderSaveBar()}
       ${renderConfirmDialog()}
       ${renderAbbrModal()}
+      ${state.iconPickerTool && st.tools.some(t => t.id === state.iconPickerTool) ? renderIconPicker(state.iconPickerTool, st.tools.find(t => t.id === state.iconPickerTool).name) : ''}
     `
   }
 
@@ -2669,6 +2692,10 @@
   }, true)
 
   root.addEventListener('click', e => {
+    if (e.target && e.target.classList && e.target.classList.contains('icon-picker-backdrop')) {
+      closeIconPicker()
+      return
+    }
     const summary = e.target && e.target.closest ? e.target.closest('details.drawer[data-drawer] > summary') : null
     if (summary) {
       const drawer = summary.parentElement
@@ -2755,9 +2782,15 @@
 
     const pickerTool = target.getAttribute('data-open-icon-picker')
     if (pickerTool) {
-      state.iconPickerTool = state.iconPickerTool === pickerTool ? '' : pickerTool
-      state.iconPickerQuery = ''
-      render()
+      if (state.iconPickerTool === pickerTool) {
+        closeIconPicker()
+      } else {
+        state.iconPickerTool = pickerTool
+        state.iconPickerQuery = ''
+        render()
+        const input = document.getElementById('icon-search-input')
+        if (input) input.focus()
+      }
       return
     }
 
@@ -3022,7 +3055,7 @@
           void openSettings(true)
         }
         break
-      case 'close-icon-picker': state.iconPickerTool = ''; render(); break
+      case 'close-icon-picker': closeIconPicker(); break
       case 'back-list':
         if (state.view === 'settings') { leaveSettings(); break }
         state.view = 'list'
@@ -3211,7 +3244,9 @@
 
     // Modal focus trap: keep Tab inside the topmost open dialog or confirmation.
     if (e.key === 'Tab') {
-      const backdrop = root.querySelector('.confirm-backdrop') || (state.abbrModalOpen || state.abbrEditIdx >= 0 || state.confirmAction ? root.querySelector('.modal-backdrop') : null)
+      const backdrop = root.querySelector('.confirm-backdrop')
+        || (state.iconPickerTool ? root.querySelector('.icon-picker-backdrop') : null)
+        || (state.abbrModalOpen || state.abbrEditIdx >= 0 ? root.querySelector('.modal-backdrop') : null)
       if (backdrop) {
         const focusables = [...backdrop.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')]
           .filter(el => el.offsetParent !== null)
@@ -3266,6 +3301,7 @@
         return
       }
       if (state.confirmLeave) { state.pendingFocusKey = 'settings-back'; state.confirmLeave = false; render(); return }
+      if (state.iconPickerTool) { e.preventDefault(); closeIconPicker(); return }
       if (state.abbrModalOpen) {
         state.abbrModalOpen = false
         state.abbrEditIdx = -1

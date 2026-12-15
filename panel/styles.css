@@ -954,33 +954,39 @@ details.drawer[open] summary {
   }
 }
 
-/* Icon picker drawer */
-.icon-picker {
-  margin-top: 8px;
-  padding: 9px;
-  border-radius: var(--w-radius);
-  border: 1px solid var(--w-accent);
-  background: var(--w-bg);
+/* Icon picker modal */
+.icon-picker-backdrop {
+  align-items: center;
+  z-index: 50;
 }
-
+.icon-picker-sheet {
+  max-width: 400px;
+  max-height: 100%;
+  height: auto;
+}
+.icon-picker-sheet .modal-body {
+  gap: 8px;
+  overflow-y: auto;
+}
 .icon-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
-  gap: 4px;
-  max-height: 180px;
+  grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+  gap: 6px;
+  max-height: min(420px, 55vh);
   overflow-y: auto;
-  margin-top: 6px;
+  padding: 2px;
 }
 
 .icon-choice {
-  height: 32px;
-  border-radius: 6px;
+  height: 36px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: var(--w-surface);
   color: var(--w-fg);
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .icon-choice:hover {
@@ -1531,4 +1537,15 @@ details.drawer[open] .drawer-chevron {
 @media (max-width: 420px) {
   .display-field-list { grid-template-columns: 1fr; }
   .key-form-grid { grid-template-columns: 1fr; }
+}
+
+/* Icon picker modal overrides (kept after base modal rules so centering wins) */
+.modal-backdrop.icon-picker-backdrop {
+  align-items: center;
+  z-index: 50;
+}
+.modal-backdrop .icon-picker-sheet {
+  max-width: 400px;
+  max-height: 100%;
+  height: auto;
 }
