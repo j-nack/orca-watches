@@ -525,6 +525,7 @@
   }
 
   async function openDetail(id) {
+    for (const k of ['detail-info', 'detail-writeup', 'detail-card']) delete state.openDrawers[k]
     state.view = 'detail'
     state.selectedId = id
     state.nameDraft = null
@@ -1387,7 +1388,7 @@
                 ` : `
                   <div class="abbr-row">
                     <div class="row" style="min-width:0;flex:1;gap:6px;">
-                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(it.long)}">${esc(it.long)}</span>
+                      <span class="abbr-long" title="${esc(it.long)}">${esc(it.long)}</span>
                       <span class="muted">→</span>
                       <span class="badge">${esc(it.short)}</span>
                     </div>

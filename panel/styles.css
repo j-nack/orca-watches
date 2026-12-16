@@ -1961,3 +1961,38 @@ details.drawer summary > span.row {
 .row-between > div:first-child:not(.segmented) {
   flex: 1 1 130px;
 }
+.badge {
+  max-width: 100%;
+  height: auto;
+  min-height: 19px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.watch-row-title, .watch-row-summary {
+  overflow-wrap: anywhere;
+}
+.btn {
+  overflow-wrap: break-word;
+}
+.abbr-row .abbr-long {
+  min-width: 0;
+  flex: 1 1 60px;
+  overflow-wrap: anywhere;
+}
+.modal-header > .row:first-child {
+  flex: 1 1 0;
+}
+@media (max-width: 240px) {
+  .modal-header > .row:first-child > strong {
+    font-size: 12px !important;
+  }
+}
+.icon-picker-backdrop .modal-header .muted {
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+.modal-header > .row:first-child > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal !important;
+}

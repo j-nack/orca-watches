@@ -19,10 +19,13 @@ mock += `
 const many = (bucket, n, extra) => Array.from({ length: n }, (_, i) => row(bucket[0] + 'x' + i, { bucket, repo: 'ops', sessionIds: ['sess-' + bucket + (i < 2 ? 'same' : i)],
   summary: { title: i ? 'Vendor reply number ' + i : 'Beth Ring: Cross Lanes lease renewal and Parkland amendment', waiting: 'Reply from Beth Ring regarding Parkland lease terms', onFire: ['Read the thread', 'Draft a reply'], changed: 'Beth replied with a countersigned copy of the amendment' }, ...extra }))
 rows.splice(0, rows.length, ...many('waiting', 3, {}), ...many('changed', 9, { status: 'delivered', fired: now - 300, expires: null, hasPickup: true }), ...many('ended', 25, { status: 'expired', closed: now - 1800, expires: now - 3600 }))
-rows[0].workspaceId = 'ws1'; rows[0].workspaceName = 'operations-workspace/main'
+rows[0].workspaceId = 'ws1'; rows[0].repo = 'operations-workspace/main-with-a-quite-long-name'
+rows[2].summary = { title: 'https://example.com/a/very/long/url/without/any/spaces/at/all?query=123456789', waiting: 'Check https://example.com/another/very/long/url/without/any/spaces/at/all', onFire: [], changed: '' }; rows[0].workspaceName = 'operations-workspace/main'
 const baseReq = window.orca.plugin.request
 window.orca.plugin.request = async (type, input) => {
   if (type === 'watches.detail') return { card: '# Watch card\\n\\n## What it checks\\nAny reply on https://mail.google.com/mail/u/0/#inbox/FMfcgzQXKDkLwmVbNpRqStUvWxYz123456\\n\\n## When it fires\\n- Read \`a_really_long_identifier_name_without_spaces_at_all\`\\n- Draft a reply', pickup: '## Write-up\\nBeth replied. See /Users/someone/code_projects/operations/leases/cross-lanes-parkland-amendment-final.pdf' }
+  if (type === 'watches.getSettings') return { ...(await baseReq(type, input)), abbreviations: 'insurance=ins\\nAcme Supply and Logistics International=Acme' }
+  if (/mailAccounts|listMail/i.test(type)) return { ok: true, message: '', accounts: ['someone.with.a.very.long.name@example-corporation.com', 'short@example.com'] }
   if (/argets|sessions/.test(type)) return { targets: [{ label: 'Operations bot with a very long display name', detail: 'claude · operations-workspace/main · active 3m ago', agent: 'claude', isBot: true, isCurrent: false }, { label: 'This session', detail: 'Current session · codex', agent: 'codex', isCurrent: true }], ok: true }
   return baseReq(type, input)
 }
@@ -52,6 +55,7 @@ const states = {
   'settings-sources-open': [...settings('sources'), "document.querySelectorAll('.tool-expand-btn').forEach((b, i) => { document.querySelectorAll('.tool-expand-btn')[i]?.click() })"],
   'settings-hidden': [...settings('sources'), "document.querySelectorAll('[data-action=toggle-hidden-tools]').forEach(b => b.click())"],
   'settings-add-inbox': [...settings('sources'), "document.querySelector('.tool-expand-btn')?.click()", act('open-add-inbox')],
+  'settings-mail-accounts': [...settings('sources'), "document.querySelector('.tool-expand-btn')?.click()", act('open-add-inbox'), "(() => { const e = document.getElementById('mail-via'); e.value = 'apple-mail'; e.dispatchEvent(new Event('change', { bubbles: true })) })()", act('find-mail-accounts')],
   'settings-add-key': [...settings('sources'), act('toggle-add-tool')],
   'settings-icon-picker': [...settings('sources'), click('[data-open-icon-picker="gmail"]')],
   'settings-notifications': [...settings('notifications'), "document.querySelectorAll('details.drawer').forEach(d => d.open = true)"],
@@ -68,7 +72,7 @@ const detect = `(() => {
   const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).join('.') : '')
   const add = (kind, el, extra) => issues.push(kind + ' | ' + name(el) + ' | ' + (el.innerText || el.value || el.placeholder || '').replace(/\\s+/g, ' ').slice(0, 70) + (extra ? ' | ' + extra : ''))
   if (document.documentElement.scrollWidth > W + 1) issues.push('page scrolls sideways by ' + (document.documentElement.scrollWidth - W) + 'px')
-  const ok = '.watch-row-title, .watch-row-summary, .density-compact .watch-row-meta, .session-group-label, .sibling-title, .watch-row-sub, .sr-only'
+  const ok = '.density-compact .watch-row-meta, .session-group-label, .sibling-title, .watch-row-sub, .sr-only'
   const cv = document.createElement('canvas').getContext('2d')
   const roots = [...document.querySelectorAll('#app *, body > .modal-backdrop *')]
   for (const el of roots) {
