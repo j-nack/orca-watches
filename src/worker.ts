@@ -1189,7 +1189,6 @@ const GEMINI_CLI_FALLBACK_MODELS: { id: string; label: string }[] = [
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
   { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
-  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
 ]
 
 /** The command each agent's models are run with; an agent not listed here cannot write summaries. */

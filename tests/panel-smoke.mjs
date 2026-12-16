@@ -90,9 +90,11 @@ window.orca = {
     set: async (k, v) => { __mem[k] = v; window.__storageSets.push({ key: k, value: v }) },
   },
   plugin: {
-    on: () => {},
+    on: (name, fn) => { (window.__on ||= {})[name] = fn },
     request: async (type, input) => {
       window.__requests.push({ type, input })
+      const delay = (window.__delay || {})[type]
+      if (delay) await new Promise(r => setTimeout(r, delay))
       if (type === 'watches.list') return { rows, repos: ['feature-request-bot', 'studio', 'web-app'], iconOverrides: {}, enabledTools: [], readAt: 1, error: '' }
       if (type === 'watches.getSettings') return settings()
       if (type === 'watches.detail') return { card: '', pickup: '' }
@@ -322,6 +324,61 @@ const driver = String.raw`
       document.querySelector('[data-open-id="c1"]').click()
       await wait(150)
       ok('A watch with no summary and no failure keeps the pending wording', !!document.querySelector('.summary-note[data-summary-state="pending"]') && !document.querySelector('.summary-note[data-summary-state="failed"]'))
+    } else if (scenario === 'dropdown') {
+      // Replacing a <select> closes its open menu, so nothing may re-render over one the person is using.
+      const open = async () => {
+        document.querySelector('[data-action="open-settings"]').click()
+        await wait(40)
+        document.querySelector('[data-settings-tab="models"]')?.click()
+        await wait(40)
+      }
+      const back = async () => {
+        document.activeElement?.blur?.()
+        await wait(40)
+        document.querySelector('[data-focus-key="settings-back"]').click()
+        await wait(120)
+      }
+      await open()
+      await wait(300)
+      await back()
+      window.__delay = { 'watches.getSettings': 900 }
+      await open()
+      ok('models are usable while the scan is still running', !!document.getElementById('set-summarizer') && !!document.querySelector('.settings-busy'))
+      let node = document.getElementById('set-summarizer')
+      node.focus()
+      await wait(1300)
+      ok('an open model menu survives the settings scan finishing', node.isConnected)
+      node.blur()
+      await wait(120)
+      ok('the finished scan shows once the menu is done with', !document.querySelector('.settings-busy'))
+      node = document.getElementById('set-backup')
+      node.focus()
+      window.__on['watches.changed']({ rows, repos: [], iconOverrides: {}, enabledTools: [], readAt: 2, error: '' })
+      await wait(120)
+      ok('an open model menu survives a background watch update', node.isConnected)
+      node.blur()
+      await wait(120)
+      window.__delay = { 'watches.saveSettings': 500 }
+      let sum = document.getElementById('set-summarizer')
+      sum.value = 'codex'
+      sum.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(150)
+      node = document.getElementById('set-backup')
+      node.focus()
+      await wait(900)
+      ok('an open model menu survives the previous choice finishing its save', node.isConnected)
+      node.blur()
+      await wait(200)
+      await back()
+      window.__delay = { 'watches.getSettings': 900 }
+      await open()
+      sum = document.getElementById('set-summarizer')
+      sum.value = 'codex'
+      sum.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(1500)
+      document.activeElement?.blur?.()
+      await wait(150)
+      ok('a model picked while the scan is running is not reverted by it', document.getElementById('set-summarizer').value === 'codex', document.getElementById('set-summarizer').value)
     } else {
       ok('known scenario', false, scenario)
     }
@@ -347,11 +404,11 @@ try {
 
   let failed = 0
   let total = 0
-  for (const scenario of ['settings', 'list', 'detail']) {
+  for (const scenario of ['settings', 'list', 'detail', 'dropdown']) {
     const url = `file://${join(dir, 'index.html')}#${scenario}`
     const dom = execFileSync(chrome, [
       '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=500,1200',
-      '--virtual-time-budget=8000', '--dump-dom', url,
+      '--virtual-time-budget=20000', '--dump-dom', url,
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 })
     const m = dom.match(/<pre id="smoke-result">([\s\S]*?)<\/pre>/)
     if (!m) throw new Error(`panel-smoke (${scenario}): no result block rendered`)

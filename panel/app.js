@@ -484,6 +484,17 @@
 
   // --------------------------------------------------------------------------- data & actions
 
+  // Replacing a <select> closes its open menu, so renders nobody asked for wait until the person is done with it.
+  let renderPending = false
+  function renderInBackground() {
+    const el = document.activeElement
+    if (el && el.tagName === 'SELECT' && root.contains(el)) { renderPending = true; return }
+    render()
+  }
+  root.addEventListener('focusout', () => {
+    if (renderPending) setTimeout(() => { if (renderPending) renderInBackground() }, 0)
+  })
+
   function takeBoard(b) {
     state.board = {
       rows: [],
@@ -499,7 +510,7 @@
       state.view = 'list'
       state.selectedId = ''
     }
-    render()
+    renderInBackground()
   }
 
   async function reloadBoard() {
@@ -674,9 +685,9 @@
   const DRAFT_ENGINE_KEYS = ['macosNotify', 'slackDmUser', 'alertsChannel', 'phoneCmd', 'notifyCmd', 'healthPingUrl', 'ownEmails', 'defaultGoogle', 'orcaWake', 'pickupModel', 'pickupBackupModel']
 
   /** Keep unsaved form values over fresh tools/daemon data. Actions like saving a token must not erase a draft. */
-  function mergeSettingsPreservingDraft(fresh) {
+  function mergeSettingsPreservingDraft(fresh, touched = state.settingsDirty) {
     const prev = state.settings
-    if (!prev || !state.settingsDirty) return fresh
+    if (!prev || !touched) return fresh
     const merged = { ...fresh }
     for (const k of DRAFT_SETTING_KEYS) if (prev[k] !== undefined) merged[k] = prev[k]
     if (prev.engineConfig) {
@@ -718,14 +729,18 @@
     }
     state.settingsLoading = true
     render()
+    const revision = state.settingsRevision || 0
     try {
-      state.settings = await window.orca.plugin.request('watches.getSettings', { refreshTools: !!refreshTools }, { timeoutMs: 30000 })
-      state.settingsDirty = false
+      const fresh = await window.orca.plugin.request('watches.getSettings', { refreshTools: !!refreshTools }, { timeoutMs: 30000 })
+      // The scan takes a few seconds and the form is usable meanwhile: a choice made since it started wins.
+      const touched = (state.settingsRevision || 0) !== revision
+      state.settings = mergeSettingsPreservingDraft(fresh, touched)
+      if (!touched) state.settingsDirty = false
     } catch (err) {
       state.note = { tone: 'danger', text: `Could not load settings: ${String(err && err.message || err).slice(0, 180)}` }
     } finally {
       state.settingsLoading = false
-      render()
+      renderInBackground()
     }
   }
 
@@ -943,7 +958,7 @@
         }
       }
       const needsRender = ok || state.saveError || Object.keys(state.fieldErrors || {}).length || (state.note && state.note.tone === 'danger')
-      if (needsRender && state.view === 'settings') render()
+      if (needsRender && state.view === 'settings') renderInBackground()
     }
     return ok
   }
@@ -2682,6 +2697,7 @@
 
   function render() {
     if (!root) return
+    renderPending = false
     const activeEl = document.activeElement
     const activeId = activeEl && activeEl.id ? activeEl.id : ''
     const activeKey = focusKeyOf(activeEl)
