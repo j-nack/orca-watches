@@ -1109,6 +1109,7 @@ test('models: Gemini CLI models are listed only when the CLI has a way to sign i
     const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }) })
     const st = await w.request('watches.getSettings', { refreshTools: true })
     assert.equal(st.availableModels.some(x => x.agent === 'gemini'), shown, JSON.stringify(files))
+    assert.ok(!st.availableModels.some(x => x.modelId === 'gemini-2.5-pro'), 'Google retired gemini-2.5-pro (404 on 2026-12-15)')
     await w.deactivate()
   }
 })
