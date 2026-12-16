@@ -323,6 +323,12 @@ const driver = String.raw`
       if (ended) { ended.click(); await wait(60) }
       document.querySelector('[data-open-id="c1"]').click()
       await wait(150)
+      const card = () => [...document.querySelectorAll('details.drawer')].find(d => /Full details/.test(d.querySelector('summary').textContent))
+      card().querySelector('summary').click()
+      await wait(80)
+      window.__on['watches.changed']({ rows, repos: [], iconOverrides: {}, enabledTools: [], readAt: 3, error: '' })
+      await wait(120)
+      ok('an opened section on a watch stays open through a background update', card().open)
       ok('A watch with no summary and no failure keeps the pending wording', !!document.querySelector('.summary-note[data-summary-state="pending"]') && !document.querySelector('.summary-note[data-summary-state="failed"]'))
     } else if (scenario === 'dropdown') {
       // Replacing a <select> closes its open menu, so nothing may re-render over one the person is using.

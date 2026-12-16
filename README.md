@@ -180,6 +180,7 @@ Direct API pollers spend zero AI tokens while checking; models are involved only
 ```sh
 orca plugin test .          # worker and logic tests (machine mocked out)
 node tests/panel-smoke.mjs  # real panel HTML/CSS/JS driven in headless Chrome (needs Google Chrome or CHROME_BIN)
+node tests/panel-layout.mjs   # nothing cut off at any panel width
 python3 -m unittest discover -s tests -p 'test_*.py'
 orca plugin validate .      # validate manifest and capabilities
 npx -p typescript@5 tsc -p . --noEmit

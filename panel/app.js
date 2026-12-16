@@ -1340,15 +1340,15 @@
             <div class="muted text-xs">Used automatically in every watch title and summary.</div>
 
             <div class="abbr-add-grid">
-              <input class="input" id="abbr-new-long" placeholder="Full phrase (e.g. Acme Supply)" value="${esc(state.abbrNewLong)}" />
-              <input class="input" id="abbr-new-short" placeholder="Short (Acme)" value="${esc(state.abbrNewShort)}" />
+              <input class="input" id="abbr-new-long" placeholder="Full phrase" value="${esc(state.abbrNewLong)}" />
+              <input class="input" id="abbr-new-short" placeholder="Short" value="${esc(state.abbrNewShort)}" />
               <button type="button" class="btn btn-primary" data-action="add-abbr" style="height:28px;">${uiIcon('plus', 13)} Add</button>
             </div>
 
             <div class="row-between" style="gap:6px;">
               <div class="search-wrap" style="flex:1;">
                 <span class="search-icon">${uiIcon('search', 13)}</span>
-                <input class="input" type="search" id="abbr-search" placeholder="Filter ${all.length} rules…" value="${esc(state.abbrSearch)}" />
+                <input class="input" type="search" id="abbr-search" placeholder="Filter" value="${esc(state.abbrSearch)}" />
               </div>
               <button type="button" class="btn btn-sm" data-action="toggle-abbr-import">${state.abbrImportOpen ? 'Hide CSV' : 'Import CSV'}</button>
               ${all.length ? `<button type="button" class="btn btn-sm btn-ghost" data-action="export-abbr-csv" title="Download CSV">Export</button>` : ''}
@@ -1424,8 +1424,8 @@
           <div>
             <label class="field-label" for="display-density">Density</label>
             <select class="select" id="display-density" data-display-density>
-              <option value="comfortable" ${d.density === 'comfortable' ? 'selected' : ''}>Comfortable — wrapped lines</option>
-              <option value="compact" ${d.density === 'compact' ? 'selected' : ''}>Compact — one line per row</option>
+              <option value="comfortable" ${d.density === 'comfortable' ? 'selected' : ''}>Comfortable</option>
+              <option value="compact" ${d.density === 'compact' ? 'selected' : ''}>Compact</option>
             </select>
           </div>
           <div>
@@ -1575,8 +1575,8 @@
           </div>`
 
     return `
-      <div class="row" style="gap:6px;">
-        <div class="search-wrap" style="flex:1;">
+      <div class="row list-toolbar">
+        <div class="search-wrap${state.query ? ' has-query' : ''}" title="Search watches">
           <span class="search-icon">${uiIcon('search', 14)}</span>
           <input class="input" type="search" id="search-input" placeholder="Search watches" value="${esc(state.query)}" aria-label="Search watches" />
         </div>
@@ -1743,7 +1743,7 @@
           </div>
           <div class="search-wrap">
             <span class="search-icon">${uiIcon('search', 13)}</span>
-            <input class="input" type="search" id="switch-search" placeholder="Search bots, sessions, or paste Orca Tab ID…" value="${esc(state.switchQuery)}" />
+            <input class="input" type="search" id="switch-search" placeholder="Search" aria-label="Search bots and sessions, or paste an Orca Tab ID" value="${esc(state.switchQuery)}" />
           </div>
           ${state.switchLoading
             ? `<div class="muted text-xs">Loading Orca sessions &amp; bots…</div>`
@@ -1842,7 +1842,7 @@
         : `<div class="muted text-xs summary-note" data-summary-state="pending">Shortened automatically; a clearer summary is on its way.</div>`) : ''}
 
       <div class="stack">
-        <details class="drawer">
+        <details class="drawer" data-drawer="detail-info" ${state.openDrawers['detail-info'] ? 'open' : ''}>
           <summary><span>Full details</span>${uiIcon('chevron-down', 14)}</summary>
           <div class="drawer-body">
             <div class="kv-grid">
@@ -1852,7 +1852,7 @@
         </details>
 
         ${r.hasPickup ? `
-          <details class="drawer">
+          <details class="drawer" data-drawer="detail-writeup" ${state.openDrawers['detail-writeup'] ? 'open' : ''}>
             <summary><span>Write-up</span>${uiIcon('chevron-down', 14)}</summary>
             <div class="drawer-body">
               <div class="md-body">${d.loading ? 'Loading…' : d.pickup ? renderMarkdown(d.pickup) : '<p class="muted">The write-up file is gone.</p>'}</div>
@@ -1861,7 +1861,7 @@
         ` : ''}
 
         ${r.hasCard ? `
-          <details class="drawer">
+          <details class="drawer" data-drawer="detail-card" ${state.openDrawers['detail-card'] ? 'open' : ''}>
             <summary><span>Card</span>${uiIcon('chevron-down', 14)}</summary>
             <div class="drawer-body stack">
               ${r.status === 'open' ? `
@@ -1902,7 +1902,7 @@
             </div>
           </div>
           <div class="modal-body stack-sm">
-            <input class="input" type="search" id="icon-search-input" placeholder="Search icons (mail, chat, github, sheet…)" aria-label="Search icons" value="${esc(state.iconPickerQuery)}" />
+            <input class="input" type="search" id="icon-search-input" placeholder="Search icons" aria-label="Search icons" value="${esc(state.iconPickerQuery)}" />
             ${filtered.length ? `
               <div class="icon-grid" role="group" aria-label="Available icons">
                 ${filtered.map(it => `
@@ -2014,7 +2014,7 @@
     return `
       <div class="search-wrap">
         <span class="search-icon">${uiIcon('search', 13)}</span>
-        <input class="input" type="search" id="sub-search:${esc(t.id)}" data-sub-search="${esc(t.id)}" placeholder="Filter accounts or services" value="${esc(query)}" aria-label="Filter accounts or services" />
+        <input class="input" type="search" id="sub-search:${esc(t.id)}" data-sub-search="${esc(t.id)}" placeholder="Filter" value="${esc(query)}" aria-label="Filter accounts or services" />
       </div>
       <div><div class="segmented">${seg('service', 'Service')}${seg('account', 'Account')}</div></div>
       ${[...groups.keys()].sort().map(key => {
@@ -2048,8 +2048,8 @@
         <div>
           <label class="field-label" for="mail-via">How to read it</label>
           <select class="select" id="mail-via">
-            <option value="imap" ${m.via === 'imap' ? 'selected' : ''}>App password (Gmail, iCloud, Yahoo, Fastmail, others)</option>
-            <option value="apple-mail" ${m.via === 'apple-mail' ? 'selected' : ''}>Apple Mail on this Mac (includes Outlook / Microsoft 365)</option>
+            <option value="imap" ${m.via === 'imap' ? 'selected' : ''}>App password</option>
+            <option value="apple-mail" ${m.via === 'apple-mail' ? 'selected' : ''}>Apple Mail</option>
           </select>
         </div>
         <div>
@@ -2190,7 +2190,7 @@
         <div>
           <label class="field-label" for="add-key-preset">What are you adding?</label>
           <select class="select" id="add-key-preset" data-focus-key="add-key-preset">
-            <option value="custom" ${preset === 'custom' ? 'selected' : ''}>Custom connector or API key</option>
+            <option value="custom" ${preset === 'custom' ? 'selected' : ''}>Custom</option>
             <option value="COMPOSIO_CONSUMER_KEY" ${preset === 'COMPOSIO_CONSUMER_KEY' ? 'selected' : ''}>Composio consumer key</option>
             <option value="QUO_API_KEY" ${preset === 'QUO_API_KEY' ? 'selected' : ''}>Quo API key</option>
             <option value="CUBBY_READONLY_API_KEY" ${preset === 'CUBBY_READONLY_API_KEY' ? 'selected' : ''}>Cubby read-only key</option>
@@ -2215,9 +2215,9 @@
           <div>
             <label class="field-label" for="custom-auth">How the key is sent</label>
             <select class="select" id="custom-auth">
-              <option value="bearer" ${state.customAuth === 'bearer' ? 'selected' : ''}>Authorization: Bearer (most APIs)</option>
-              <option value="raw" ${state.customAuth === 'raw' ? 'selected' : ''}>Authorization, key only</option>
-              <option value="header" ${state.customAuth === 'header' ? 'selected' : ''}>A different header…</option>
+              <option value="bearer" ${state.customAuth === 'bearer' ? 'selected' : ''}>Bearer token</option>
+              <option value="raw" ${state.customAuth === 'raw' ? 'selected' : ''}>Key only</option>
+              <option value="header" ${state.customAuth === 'header' ? 'selected' : ''}>Other header…</option>
             </select>
           </div>
           ${state.customAuth === 'header' ? `
