@@ -41,7 +41,10 @@ export interface ModelOption {
   label: string
   agent: string
   modelId: string
-  tier: 'frontier' | 'other'
+  /** The provider heading the option appears under. */
+  group: string
+  /** Other saved values that mean this same model, such as "sonnet". */
+  aliases?: string[]
 }
 
 export type SummaryModelId = string

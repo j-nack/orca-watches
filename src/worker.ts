@@ -489,7 +489,7 @@ function findBin(name: string): string {
   return ''
 }
 
-function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: string[]; input?: string } | null {
+function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: string[]; input?: string; env?: Record<string, string> } | null {
   if (!model || model === 'off' || model === 'none') return null
   if (model === 'custom') {
     try {
@@ -517,7 +517,8 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
   if (agent === 'gemini') {
     const exe = findBin('gemini')
     if (!exe) return null
-    return { argv: [exe, '-p', prompt, '-m', modelId] }
+    // The Gemini CLI does not load ~/.gemini/.env (where its key lives) from a folder it does not trust; the summary folder is our own empty one.
+    return { argv: [exe, '-p', prompt, '-m', modelId], env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' } }
   }
   if (agent === 'opencode') {
     const exe = findBin('opencode')
@@ -528,6 +529,13 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
     const exe = findBin('grok')
     if (!exe) return null
     return { argv: [exe, '-p', prompt, '-m', modelId] }
+  }
+  if (agent === 'local') {
+    // A model server on this Mac that speaks the OpenAI API (Ollama, LM Studio, llama.cpp). Only ever 127.0.0.1.
+    const m = /^(\d{2,5})\/(.+)$/.exec(modelId)
+    if (!m || Number(m[1]) < 1 || Number(m[1]) > 65535) return null
+    const body = { model: m[2], stream: false, temperature: 0.2, chat_template_kwargs: { enable_thinking: false }, messages: [{ role: 'user', content: prompt }] }
+    return { argv: ['/usr/bin/curl', '-q', '-sS', '--fail-with-body', '--noproxy', '*', '-m', '85', '-H', 'Content-Type: application/json', '--data-binary', '@-', `http://127.0.0.1:${m[1]}/v1/chat/completions`], input: JSON.stringify(body) }
   }
   if (agent === 'antigravity') {
     // agy takes --model (it has no -m). The Gemini CLI does not know Antigravity model ids, so there is no fallback to it.
@@ -543,7 +551,7 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
 }
 
 /** Returns [primary, backup?] commands to try in order. */
-async function summarizerChain(orca: OrcaWorkerApi, prompt: string): Promise<{ id: string; argv: string[]; input?: string }[]> {
+async function summarizerChain(orca: OrcaWorkerApi, prompt: string): Promise<{ id: string; argv: string[]; input?: string; env?: Record<string, string> }[]> {
   const ps = await panelSettings(orca)
   const primaryId = String(ps.summarizer ?? 'haiku')
   if (primaryId === 'off') return []
@@ -551,7 +559,7 @@ async function summarizerChain(orca: OrcaWorkerApi, prompt: string): Promise<{ i
   const backupId = String(ps.summarizerBackup ?? 'none')
   const backupCustom = ps.summarizerBackupCommand
 
-  const chain: { id: string; argv: string[]; input?: string }[] = []
+  const chain: { id: string; argv: string[]; input?: string; env?: Record<string, string> }[] = []
   const p = modelArgv(primaryId, primaryCustom, prompt)
   if (p) chain.push({ id: primaryId, ...p })
   if (backupId && backupId !== 'none' && (backupId !== primaryId || backupId === 'custom')) {
@@ -573,7 +581,7 @@ async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupP
   for (let i = 0; i < chain.length; i++) {
     if (gen !== generation) return false
     const step = chain[i]
-    const out = await deps.run(step.argv, SUMMARY_MS, { input: step.input, env, cwd: room })
+    const out = await deps.run(step.argv, SUMMARY_MS, { input: step.input, env: { ...env, ...step.env }, cwd: room })
     if (gen !== generation) return false
     const s = out.code === 0 ? parseSummary(out.stdout) : null
     if (s) {
@@ -1184,7 +1192,56 @@ const GEMINI_CLI_FALLBACK_MODELS: { id: string; label: string }[] = [
   { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
 ]
 
-/** Discover all models connected in Orca across installed agents, sorted with frontier models first. */
+/** The command each agent's models are run with; an agent not listed here cannot write summaries. */
+const AGENT_BINS: Record<string, string> = { claude: 'claude', codex: 'codex', gemini: 'gemini', opencode: 'opencode', grok: 'grok', antigravity: 'agy' }
+
+async function readJson(path: string): Promise<any> {
+  try { return JSON.parse((await deps.readText(path)) ?? '') } catch { return null }
+}
+
+/** The Gemini CLI has no model listing, so its models are offered only when it has some way to sign in. */
+async function geminiSignedIn(): Promise<boolean> {
+  const dir = join(deps.home, '.gemini')
+  if (/^[ \t]*(?:export[ \t]+)?GEMINI_API_KEY[ \t]*=[ \t]*["']?[^\s"'#]/m.test((await deps.readText(join(dir, '.env'))) ?? '')) return true
+  const cfg = await readJson(join(dir, 'settings.json'))
+  const type = cfg?.security?.auth?.selectedType ?? cfg?.selectedAuthType
+  if (type === 'vertex-ai') return true
+  return type === 'oauth-personal' && (await deps.readText(join(dir, 'oauth_creds.json'))) !== null
+}
+
+/** OpenRouter models set up in OpenCode's config. OpenCode lists all of OpenRouter whatever the key allows. */
+async function openrouterAllowList(): Promise<string[] | null> {
+  const cfg = await readJson(join(deps.home, '.config', 'opencode', 'opencode.json'))
+  const models = (cfg?.providers ?? cfg?.provider)?.openrouter?.models
+  const ids = models && typeof models === 'object' ? Object.keys(models) : []
+  return ids.length ? ids : null
+}
+
+/** Models offered by servers listening on this Mac: the usual Ollama, LM Studio and llama.cpp ports, plus any Pi is set up to use. */
+async function localModels(): Promise<{ id: string; label: string }[]> {
+  const ports = new Set(['11434', '1234', '8080'])
+  const pi = await readJson(join(deps.home, '.pi', 'agent', 'models.json'))
+  for (const p of Object.values(pi?.providers ?? {}) as { baseUrl?: unknown }[]) {
+    const m = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d{2,5})(?:\/|$)/.exec(String(p?.baseUrl ?? ''))
+    if (m) ports.add(m[1])
+  }
+  const found = await Promise.all([...ports].map(async port => {
+    const res = await deps.run(['/usr/bin/curl', '-q', '-sS', '--fail', '--noproxy', '*', '-m', '2', `http://127.0.0.1:${port}/v1/models`], 4_000).catch(() => null)
+    if (!res || res.code !== 0) return []
+    try {
+      const data = (JSON.parse(res.stdout) as { data?: unknown }).data
+      if (!Array.isArray(data)) return []
+      return data
+        .map(x => String((x as { id?: unknown })?.id ?? ''))
+        .filter(id => id && !/embed/i.test(id))
+        .slice(0, 40)
+        .map(id => ({ id: `${port}/${id}`, label: id }))
+    } catch { return [] }
+  }))
+  return found.flat()
+}
+
+/** The models that can write summaries on this Mac: connected agents whose command is installed, plus local model servers. */
 async function scanModels(): Promise<ModelOption[]> {
   const inst = await deps.run([ORCA_CLI[0], 'agent', 'installed', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' }))
   let agents: { id: string; name: string }[] = []
@@ -1193,38 +1250,42 @@ async function scanModels(): Promise<ModelOption[]> {
       const data = JSON.parse(inst.stdout) as { result?: { agents?: { id?: string; name?: string }[] } }
       const raw = data?.result?.agents ?? []
       agents = raw
-        .filter((a): a is { id: string; name?: string } => !!a && typeof a.id === 'string' && a.id !== 'claude-agent-teams' && a.id !== 'pi')
+        .filter((a): a is { id: string; name?: string } => !!a && typeof a.id === 'string' && a.id in AGENT_BINS && !!findBin(AGENT_BINS[a.id]))
         .map(a => ({ id: a.id, name: a.name || a.id }))
     } catch { /* fall through */ }
   }
 
+  const geminiOk = !!findBin('gemini') && (await geminiSignedIn())
   const groups: AgentModelsInput[] = []
-  await Promise.all(
-    agents.map(async a => {
-      const res = await deps.run([ORCA_CLI[0], 'agent', 'models', '--agent', a.id, '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' }))
-      if (res.code === 0) {
-        try {
-          const parsed = JSON.parse(res.stdout) as { ok?: boolean; result?: { models?: { id: string; label?: string; name?: string }[] } }
-          const ms = parsed?.result?.models ?? []
-          if (Array.isArray(ms) && ms.length) {
-            groups.push({ agent: a.id, agentName: a.name, models: ms })
-            return
-          }
-        } catch { /* fall through */ }
-      }
-      if (a.id === 'gemini' && findBin('gemini')) {
-        groups.push({ agent: 'gemini', agentName: 'Gemini', models: GEMINI_CLI_FALLBACK_MODELS })
-      }
-    }),
-  )
+  const [local, openrouterAllow] = await Promise.all([
+    localModels(),
+    openrouterAllowList(),
+    Promise.all(
+      agents.map(async a => {
+        const res = await deps.run([ORCA_CLI[0], 'agent', 'models', '--agent', a.id, '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' }))
+        if (res.code === 0) {
+          try {
+            const parsed = JSON.parse(res.stdout) as { ok?: boolean; result?: { models?: AgentModelsInput['models'] } }
+            const ms = parsed?.result?.models ?? []
+            if (Array.isArray(ms) && ms.length) {
+              if (a.id !== 'gemini' || geminiOk) groups.push({ agent: a.id, agentName: a.name, models: ms })
+              return
+            }
+          } catch { /* fall through */ }
+        }
+        if (a.id === 'gemini' && geminiOk) groups.push({ agent: 'gemini', agentName: 'Gemini', models: GEMINI_CLI_FALLBACK_MODELS })
+      }),
+    ),
+  ])
 
   if (!groups.length) {
     if (findBin('claude')) groups.push({ agent: 'claude', agentName: 'Claude', models: [{ id: 'haiku', label: 'Haiku' }, { id: 'sonnet', label: 'Sonnet' }] })
     if (findBin('codex')) groups.push({ agent: 'codex', agentName: 'Codex', models: [{ id: 'gpt-6-luna', label: 'GPT-6-Luna' }] })
-    if (findBin('gemini')) groups.push({ agent: 'gemini', agentName: 'Gemini', models: GEMINI_CLI_FALLBACK_MODELS })
+    if (geminiOk) groups.push({ agent: 'gemini', agentName: 'Gemini', models: GEMINI_CLI_FALLBACK_MODELS })
   }
+  if (local.length) groups.push({ agent: 'local', agentName: 'On this Mac', models: local })
 
-  return classifyAndSortModels(groups)
+  return classifyAndSortModels(groups, { openrouterAllow })
 }
 
 async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daemon: DaemonStatus; engineConfig: AlertAndEngineConfig }> {
