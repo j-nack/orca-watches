@@ -3,7 +3,7 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.2-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.6.2)
+[![Version](https://img.shields.io/badge/version-0.6.3-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.6.3)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.6.2
+   https://github.com/j-nack/orca-watches#v0.6.3
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -127,7 +127,7 @@ Watches uses Orca's compact, monochrome visual language: neutral icon tiles, gra
 ## Features
 
 - **Glanceable list with smart grouping.** Compact monochrome rows that match Orca's chrome: wrapped titles, short summaries, selected metadata, search, filters, sort, repo grouping, and linked-session grouping.
-- **Short summaries with primary + backup models.** Each watch gets a short title, a “waiting for” line, what changed, and “when it fires” bullets. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode.
+- **Short summaries with primary + backup models.** Each watch gets a short title, a “waiting for” line, what changed, and “when it fires” bullets. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode. With a llama.cpp model server, a model that wasn’t already in memory is unloaded again as soon as the summaries are written.
 - **Rename and teach.** Give a watch your own title with the pencil; recent renames guide future summary titles.
 - **Guided card editing.** Edit watch cards in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`.
 - **Flexible alerts.** macOS notifications work out of the box. Optionally connect Slack Bot alerts, phone/SMS or any custom command/webhook (Quo, iMessage, Pushover, Discord, scripts), or a Healthchecks.io dead-man's switch — each with a **Test** button.

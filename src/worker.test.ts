@@ -1165,3 +1165,77 @@ test('models: an unreadable OpenCode config leaves every OpenRouter model listed
   assert.equal(st.availableModels.filter(x => x.agent === 'opencode').length, 1)
   await w.deactivate()
 })
+
+// A llama.cpp model server: reports whether each model is loaded, answers summaries, and takes unload requests.
+function routerMachine(opts: { before?: string; busyAfter?: boolean; fail?: boolean; rows?: number }) {
+  const calls: string[] = []
+  let state = opts.before
+  main.useDeps({
+    home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
+    exists: () => false,
+    run: async (argv, _ms, o) => {
+      if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, opts.rows ?? 1)), stderr: '' }
+      if (argv[0] !== '/usr/bin/curl') return { code: 0, stdout: '', stderr: '' }
+      const url = argv[argv.length - 1]
+      if (url.endsWith('/v1/models')) { calls.push('state'); return { code: 0, stdout: JSON.stringify({ data: [{ id: 'Qwen-9B', ...(state ? { status: { value: state } } : {}) }] }), stderr: '' } }
+      if (url.includes('/slots?model=')) { calls.push('slots'); return { code: 0, stdout: JSON.stringify([{ id: 0, is_processing: !!opts.busyAfter }]), stderr: '' } }
+      if (url.endsWith('/models/unload')) { calls.push('unload ' + JSON.parse(o?.input ?? '{}').model); state = 'unloaded'; return { code: 0, stdout: '{"success":true}', stderr: '' } }
+      if (url.endsWith('/v1/chat/completions')) {
+        calls.push('summary')
+        if (state) state = 'loaded'
+        return opts.fail
+          ? { code: 22, stdout: '', stderr: 'curl: (22) The requested URL returned error: 500' }
+          : { code: 0, stdout: JSON.stringify({ choices: [{ message: { content: SUMMARY_OK } }] }), stderr: '' }
+      }
+      return { code: 7, stdout: '', stderr: 'unexpected ' + url }
+    },
+  })
+  return calls
+}
+const runRouter = async (calls: string[], summaries = 1) => {
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'local:9931/Qwen-9B', summarizerBackup: 'none' }) })
+  await w.request('watches.list', { fresh: true })
+  for (let i = 0; i < 300 && calls.filter(c => c === 'summary').length < summaries; i++) await new Promise(r => setTimeout(r, 10))
+  await new Promise(r => setTimeout(r, 400))
+  await w.deactivate()
+}
+
+for (const before of ['unloaded', 'sleeping']) {
+  test(`local model: one that was ${before} when Watches needed it is unloaded again after the summary`, async () => {
+    const calls = routerMachine({ before })
+    await runRouter(calls)
+    assert.ok(calls.includes('summary'))
+    assert.deepEqual(calls.filter(c => c.startsWith('unload')), ['unload Qwen-9B'])
+    assert.ok(calls.indexOf('unload Qwen-9B') > calls.lastIndexOf('summary'))
+  })
+}
+test('local model: several summaries share one load, and it is unloaded once at the end', async () => {
+  const calls = routerMachine({ before: 'unloaded', rows: 3 })
+  await runRouter(calls, 2)
+  assert.ok(calls.filter(c => c === 'summary').length >= 2)
+  assert.deepEqual(calls.filter(c => c.startsWith('unload')), ['unload Qwen-9B'])
+  assert.ok(calls.indexOf('unload Qwen-9B') > calls.lastIndexOf('summary'))
+})
+test('local model: one that something else already had loaded is left alone', async () => {
+  const calls = routerMachine({ before: 'loaded' })
+  await runRouter(calls)
+  assert.ok(calls.includes('summary'))
+  assert.ok(!calls.some(c => c.startsWith('unload')))
+})
+test('local model: not unloaded while something else is in the middle of using it', async () => {
+  const calls = routerMachine({ before: 'unloaded', busyAfter: true })
+  await runRouter(calls)
+  assert.ok(calls.includes('slots'))
+  assert.ok(!calls.some(c => c.startsWith('unload')))
+})
+test('local model: a failed summary still gives the memory back', async () => {
+  const calls = routerMachine({ before: 'unloaded', fail: true })
+  await runRouter(calls)
+  assert.deepEqual(calls.filter(c => c.startsWith('unload')), ['unload Qwen-9B'])
+})
+test('local model: a server that does not report load state is never sent an unload', async () => {
+  const calls = routerMachine({})
+  await runRouter(calls)
+  assert.ok(calls.includes('summary'))
+  assert.ok(!calls.some(c => c.startsWith('unload') || c === 'slots'))
+})
