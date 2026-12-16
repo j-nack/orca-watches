@@ -569,6 +569,40 @@ async function summarizerChain(orca: OrcaWorkerApi, prompt: string): Promise<{ i
   return chain
 }
 
+// Local models this batch of summaries woke up: a llama.cpp server said they were not in memory until we asked.
+// They are unloaded when the batch ends, so choosing a local model doesn't hold gigabytes between summaries.
+const borrowed = new Map<string, { port: string; model: string } | null>()
+const LOCAL_CURL = ['/usr/bin/curl', '-q', '-sS', '--fail', '--noproxy', '*', '-m', '10']
+
+async function noteLocal(id: string): Promise<void> {
+  const m = /^local:(\d{2,5})\/(.+)$/.exec(id)
+  if (!m || borrowed.has(id)) return
+  borrowed.set(id, null)
+  const res = await deps.run([...LOCAL_CURL, `http://127.0.0.1:${m[1]}/v1/models`], 12_000).catch(() => null)
+  if (res?.code !== 0) return
+  try {
+    const found = (JSON.parse(res.stdout).data as { id?: string; status?: { value?: string } }[]).find(x => x.id === m[2])
+    // Already loaded or loading means something else is using it. No status at all means the server can't unload (Ollama, LM Studio).
+    if (found?.status?.value === 'unloaded' || found?.status?.value === 'sleeping') borrowed.set(id, { port: m[1], model: m[2] })
+  } catch { /* not a model list */ }
+}
+
+async function giveBackLocal(orca: OrcaWorkerApi): Promise<void> {
+  const mine = [...borrowed.values()]
+  borrowed.clear()
+  for (const b of mine) {
+    if (!b) continue
+    const base = `http://127.0.0.1:${b.port}`
+    const slots = await deps.run([...LOCAL_CURL, `${base}/slots?model=${encodeURIComponent(b.model)}`], 12_000).catch(() => null)
+    try {
+      // Something else is mid-request, or we can't tell: leave it loaded.
+      if (slots?.code !== 0 || (JSON.parse(slots.stdout) as { is_processing?: boolean }[]).some(s => s.is_processing !== false)) continue
+    } catch { continue }
+    const out = await deps.run([...LOCAL_CURL, '-H', 'Content-Type: application/json', '--data-binary', '@-', `${base}/models/unload`], 12_000, { input: JSON.stringify({ model: b.model }) }).catch(() => null)
+    orca.log(out?.code === 0 ? `unloaded local model ${b.model} after summaries` : `could not unload local model ${b.model}: ${firstLine(out?.stderr || out?.stdout || 'no answer')}`)
+  }
+}
+
 async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupPath: string, gen: number): Promise<boolean> {
   const prompt = summaryPrompt(r, r.bucket === 'changed' ? await pickupText(pickupPath) : '', pairs, renameGuide(renames))
   const chain = await summarizerChain(orca, prompt)
@@ -581,6 +615,7 @@ async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupP
   for (let i = 0; i < chain.length; i++) {
     if (gen !== generation) return false
     const step = chain[i]
+    await noteLocal(step.id)
     const out = await deps.run(step.argv, SUMMARY_MS, { input: step.input, env: { ...env, ...step.env }, cwd: room })
     if (gen !== generation) return false
     const s = out.code === 0 ? parseSummary(out.stdout) : null
@@ -654,6 +689,7 @@ async function summarizeMissing(orca: OrcaWorkerApi): Promise<void> {
     }
     if (changed && gen === generation) await statusBar(orca, last)
   } finally {
+    await giveBackLocal(orca)
     summarizing = false
   }
 }
