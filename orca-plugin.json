@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "watches",
   "name": "Watches",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "See everything your agents are waiting on: customizable list rows, crisp summaries, clear source and notification settings, primary+backup models, and guided card editing.",
   "engines": {
     "orca": ">=1.4.291"

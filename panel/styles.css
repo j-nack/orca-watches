@@ -1782,3 +1782,217 @@ summary:focus-visible,
     white-space: normal;
   }
 }
+
+/* Narrow panels. Orca's side panel can be dragged down to about 200px, so nothing may rely on a minimum width:
+   rows of controls wrap, and text wraps rather than being cut. Checked by tests/panel-layout.mjs. */
+#app > *, .stack > *, .stack-sm > *, .card-box, .drawer, .drawer-body, .settings-panel {
+  min-width: 0;
+}
+.row, .row-between, .action-bar {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.tool-main .row-between, .tool-expand-btn .row-between {
+  justify-content: flex-start;
+  gap: 2px 6px;
+}
+.row > div, .row-between > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.btn {
+  max-width: 100%;
+  min-height: 27px;
+  height: auto;
+  white-space: normal;
+  text-align: center;
+}
+.btn-sm {
+  min-height: 24px;
+  height: auto;
+}
+.badge {
+  white-space: nowrap;
+}
+.select, .input {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.md-body, .md-body code, .callout, .tool-name, .detail-title, .kv-val {
+  overflow-wrap: anywhere;
+}
+.tabs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.tab-btn {
+  min-width: 0;
+  padding: 0 2px;
+}
+.settings-tab {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+/* The dot between metadata items trails the item before it, so a wrapped line never starts with one. */
+.watch-meta-chip + .watch-meta-chip::before {
+  content: none;
+}
+.watch-meta-chip:not(:last-child)::after {
+  content: "·";
+  margin-left: 4px;
+  opacity: 0.6;
+}
+.abbr-row > * {
+  min-width: 0;
+}
+.abbr-row span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.abbr-preview-row {
+  flex-wrap: wrap;
+}
+.abbr-preview-row > div:first-child {
+  flex-basis: 120px !important;
+}
+.modal-header > * {
+  min-width: 0;
+}
+
+.list-toolbar {
+  gap: 6px;
+}
+.list-toolbar .search-wrap {
+  flex: 1 1 0;
+  min-width: 0;
+}
+@media (max-width: 399px) {
+  /* Search is just its icon until it is used; then it opens on a line of its own under the buttons. */
+  .list-toolbar .search-wrap:not(:focus-within):not(.has-query) {
+    flex: 0 0 25px;
+    height: 25px;
+    margin-right: auto;
+    border-radius: var(--w-radius-sm);
+  }
+  .list-toolbar .search-wrap:not(:focus-within):not(.has-query):hover {
+    background: var(--w-surface);
+  }
+  .list-toolbar .search-wrap:not(:focus-within):not(.has-query) .input {
+    height: 25px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: transparent;
+    cursor: pointer;
+  }
+  .list-toolbar .search-wrap:not(:focus-within):not(.has-query) .input::placeholder {
+    color: transparent;
+  }
+  .list-toolbar .search-wrap:not(:focus-within):not(.has-query) .search-icon {
+    left: 5px;
+  }
+  .list-toolbar .search-wrap:focus-within,
+  .list-toolbar .search-wrap.has-query {
+    order: 1;
+    flex: 1 1 100%;
+  }
+  .list-toolbar:has(.search-wrap:focus-within) > .icon-btn:first-of-type,
+  .list-toolbar:has(.search-wrap.has-query) > .icon-btn:first-of-type {
+    margin-left: auto;
+  }
+}
+@media (max-width: 300px) {
+  .tab-btn {
+    flex-direction: column;
+    gap: 0;
+    height: auto;
+    padding: 3px 1px;
+    line-height: 1.25;
+    font-size: 11px;
+  }
+  .kv-grid {
+    grid-template-columns: minmax(0, 72px) minmax(0, 1fr);
+  }
+  .abbr-add-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .segmented {
+    max-width: 100%;
+  }
+}
+.watch-meta-chip {
+  white-space: normal;
+}
+.modal-body .search-wrap {
+  flex: 1 1 110px !important;
+  min-width: 90px;
+}
+details.drawer summary {
+  gap: 6px;
+}
+details.drawer summary > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+details.drawer summary > span.row {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+@media (max-width: 280px) {
+  details.drawer summary {
+    flex-wrap: wrap;
+  }
+  .badge {
+    white-space: normal;
+    height: auto;
+    min-height: 19px;
+  }
+}
+.row-between > .detail-title {
+  flex: 1 1 0;
+  min-width: 0;
+}
+@media (max-width: 340px) {
+  /* The icon buttons move to the next line together instead of splitting across two. */
+  .action-bar .spacer {
+    flex-basis: 100%;
+    height: 0;
+  }
+}
+.row-between > div:first-child:not(.segmented) {
+  flex: 1 1 130px;
+}
+.badge {
+  max-width: 100%;
+  height: auto;
+  min-height: 19px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.watch-row-title, .watch-row-summary {
+  overflow-wrap: anywhere;
+}
+.btn {
+  overflow-wrap: break-word;
+}
+.abbr-row .abbr-long {
+  min-width: 0;
+  flex: 1 1 60px;
+  overflow-wrap: anywhere;
+}
+.modal-header > .row:first-child {
+  flex: 1 1 0;
+}
+@media (max-width: 240px) {
+  .modal-header > .row:first-child > strong {
+    font-size: 12px !important;
+  }
+}
+.icon-picker-backdrop .modal-header .muted {
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+.modal-header > .row:first-child > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal !important;
+}

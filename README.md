@@ -3,7 +3,7 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.1-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.6.1)
+[![Version](https://img.shields.io/badge/version-0.6.2-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.6.2)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.6.1
+   https://github.com/j-nack/orca-watches#v0.6.2
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -180,6 +180,7 @@ Direct API pollers spend zero AI tokens while checking; models are involved only
 ```sh
 orca plugin test .          # worker and logic tests (machine mocked out)
 node tests/panel-smoke.mjs  # real panel HTML/CSS/JS driven in headless Chrome (needs Google Chrome or CHROME_BIN)
+node tests/panel-layout.mjs   # nothing cut off at any panel width
 python3 -m unittest discover -s tests -p 'test_*.py'
 orca plugin validate .      # validate manifest and capabilities
 npx -p typescript@5 tsc -p . --noEmit
