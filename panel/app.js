@@ -1261,11 +1261,11 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  function renderModelSelectOptions(availableModels, currentValue, isBackup) {
-    const models = Array.isArray(availableModels) ? availableModels : []
-    const frontier = models.filter(m => m.tier === 'frontier')
-    const other = models.filter(m => m.tier !== 'frontier')
-    const knownValues = new Set(models.map(m => m.value))
+  function renderModelSelectOptions(availableModels, currentValue, isBackup, noLocal) {
+    // Closed-session write-ups are run by the watcher engine, which cannot call a local model server.
+    const models = (Array.isArray(availableModels) ? availableModels : []).filter(m => !(noLocal && m.agent === 'local'))
+    const isSelected = m => currentValue === m.value || (m.aliases || []).includes(currentValue)
+    const knownValues = new Set(models.flatMap(m => [m.value, ...(m.aliases || [])]))
     knownValues.add('custom')
     knownValues.add(isBackup ? 'none' : 'off')
 
@@ -1283,11 +1283,14 @@
       const lbl = legacyLabels[currentValue] || currentValue
       parts.push(`<option value="${esc(currentValue)}" selected>${esc(lbl)}</option>`)
     }
-    if (frontier.length) {
-      parts.push(`<optgroup label="Frontier models">${frontier.map(m => `<option value="${esc(m.value)}" ${currentValue === m.value ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`)
+    const groups = new Map()
+    for (const m of models) {
+      const g = m.group || 'Other models'
+      if (!groups.has(g)) groups.set(g, [])
+      groups.get(g).push(m)
     }
-    if (other.length) {
-      parts.push(`<optgroup label="Other connected models">${other.map(m => `<option value="${esc(m.value)}" ${currentValue === m.value ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`)
+    for (const [g, list] of groups) {
+      parts.push(`<optgroup label="${esc(g)}">${list.map(m => `<option value="${esc(m.value)}" ${isSelected(m) ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`)
     }
     if (!models.length && !currentValue) {
       parts.push(`<option value="" disabled selected>No connected models detected</option>`)
@@ -2386,7 +2389,7 @@
         <div class="stack">
           <div>
             <h3 class="section-heading">Summary models</h3>
-            <div class="muted text-xs">Models detected from agents connected in Orca (frontier models first). The backup runs automatically if the primary fails or hits a usage limit.</div>
+            <div class="muted text-xs">Models that can run on this Mac: agents connected in Orca, plus any local model server that is running (Ollama, LM Studio, llama.cpp). The backup runs automatically if the primary fails or hits a usage limit.</div>
           </div>
           ${noModels ? `<div class="callout warning text-xs">No connected models were detected. You can still pick <strong>My own command</strong> or <strong>Off</strong>, or connect an agent in Orca and rescan.</div>` : ''}
           <div>
@@ -2429,13 +2432,13 @@
               <div>
                 <label class="field-label" for="eng-pickup-model">Write-up model</label>
                 <select class="select" id="eng-pickup-model" data-focus-key="eng-pickup-model">
-                  ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupModel, false)}
+                  ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupModel, false, true)}
                 </select>
               </div>
               <div>
                 <label class="field-label" for="eng-pickup-backup">Write-up backup model</label>
                 <select class="select" id="eng-pickup-backup" data-focus-key="eng-pickup-backup">
-                  ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupBackupModel, true)}
+                  ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupBackupModel, true, true)}
                 </select>
               </div>
             </div>

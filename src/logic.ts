@@ -257,7 +257,9 @@ export function parseSummary(out: string): Summary | null {
   let text = out.trim()
   try {
     const wrapped = JSON.parse(text)
-    if (wrapped && typeof wrapped === 'object' && typeof wrapped.result === 'string') text = wrapped.result
+    const chat = wrapped?.choices?.[0]?.message?.content // an OpenAI-style reply from a local model server
+    if (typeof chat === 'string') text = chat.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*$/, '')
+    else if (wrapped && typeof wrapped === 'object' && typeof wrapped.result === 'string') text = wrapped.result
     else if (wrapped && typeof wrapped === 'object' && 'title' in wrapped) text = JSON.stringify(wrapped)
   } catch { /* not wrapped */ }
   const m = text.match(/\{[\s\S]*\}/)
@@ -438,7 +440,7 @@ export function parseComposioInboxes(stdout: string): string[] {
 export interface AgentModelsInput {
   agent: string
   agentName: string
-  models: { id: string; label?: string; name?: string }[]
+  models: { id: string; label?: string; name?: string; resolvedModel?: string }[]
 }
 
 export interface ClassifiedModel {
@@ -446,46 +448,64 @@ export interface ClassifiedModel {
   label: string
   agent: string
   modelId: string
-  tier: 'frontier' | 'other'
+  /** The provider heading the option appears under. */
+  group: string
+  /** Other saved values that mean this same model, such as "sonnet" for Claude Sonnet 5.5. */
+  aliases?: string[]
 }
 
-const FRONTIER_AGENTS = new Set(['claude', 'codex', 'gemini', 'antigravity', 'grok'])
-const AGENT_ORDER: Record<string, number> = { claude: 0, codex: 1, gemini: 2, antigravity: 3, grok: 4, opencode: 5 }
-
-export function isFrontierModel(agent: string, modelId: string): boolean {
-  const id = modelId.toLowerCase()
-  if (id.includes('orchestrator')) return false
-  if (agent === 'claude') return /^claude-(opus|sonnet|haiku|fable)/i.test(id)
-  if (agent === 'codex') return /^(gpt-[56]|o[34])/i.test(id)
-  if (agent === 'gemini' || agent === 'antigravity') return /^gemini-[234]/i.test(id)
-  if (agent === 'grok') return /^grok-[34]/i.test(id)
-  return false
+const AGENT_ORDER: Record<string, number> = { local: 0, claude: 1, codex: 2, gemini: 3, antigravity: 4, grok: 5, opencode: 6 }
+const OPENCODE_PROVIDERS: Record<string, { group: string; order: number }> = {
+  'opencode-go': { group: 'OpenCode Go', order: 0 },
+  opencode: { group: 'OpenCode', order: 1 },
+  openrouter: { group: 'OpenRouter', order: 3 },
 }
 
-/** Order all Orca-connected models with frontier models first, then other connected models by provider. */
-export function classifyAndSortModels(groups: readonly AgentModelsInput[]): ClassifiedModel[] {
-  const seen = new Set<string>()
-  const frontier: ClassifiedModel[] = []
-  const other: ClassifiedModel[] = []
+export interface ClassifyOptions {
+  /** OpenRouter model ids (without the "openrouter/" prefix) the person has set up; null or absent shows all. */
+  openrouterAllow?: readonly string[] | null
+}
+
+/**
+ * The model menu: grouped by provider, each model once. Short names fold into the model they run, a model an
+ * earlier provider already lists is left out, and OpenRouter is cut to the models set up in OpenCode.
+ */
+export function classifyAndSortModels(groups: readonly AgentModelsInput[], opts: ClassifyOptions = {}): ClassifiedModel[] {
+  const out: ClassifiedModel[] = []
+  const listed = new Set<string>()
+  const provider = (agent: string, id: string) => (agent === 'opencode' ? id.split('/')[0] : '')
+  const rank = (agent: string, id: string) => (agent === 'opencode' ? OPENCODE_PROVIDERS[provider(agent, id)]?.order ?? 2 : 0)
 
   const sortedGroups = [...groups].sort((a, b) => (AGENT_ORDER[a.agent] ?? 50) - (AGENT_ORDER[b.agent] ?? 50) || a.agentName.localeCompare(b.agentName))
 
   for (const g of sortedGroups) {
-    for (const m of g.models) {
-      const modelId = String(m.id || '').trim()
-      if (!modelId) continue
+    const models = g.models
+      .map(m => ({ ...m, id: String(m.id || '').trim() }))
+      .filter(m => m.id)
+      .sort((a, b) => rank(g.agent, a.id) - rank(g.agent, b.id))
+    const ids = new Set(models.map(m => m.id))
+    const aliasOf = (m: { id: string; resolvedModel?: string }) => (m.resolvedModel && m.resolvedModel !== m.id && ids.has(m.resolvedModel) ? m.resolvedModel : '')
+    for (const m of models) {
+      const modelId = m.id
+      if (aliasOf(m)) continue
+      if (g.agent === 'antigravity' && /orchestrator/i.test(modelId)) continue
+      const via = provider(g.agent, modelId)
+      if (via === 'openrouter' && opts.openrouterAllow && !opts.openrouterAllow.includes(modelId.slice('openrouter/'.length))) continue
+      if (g.agent !== 'local' && via !== 'openrouter') {
+        const key = (g.agent === 'opencode' ? modelId.slice(modelId.indexOf('/') + 1) : modelId).toLowerCase()
+        if (listed.has(key)) continue
+        listed.add(key)
+      }
       const value = `${g.agent}:${modelId}`
-      if (seen.has(value)) continue
-      seen.add(value)
+      if (out.some(x => x.value === value)) continue
       const display = String(m.label || m.name || modelId).trim()
-      const label = display.toLowerCase().startsWith(g.agentName.toLowerCase()) ? display : `${g.agentName} · ${display}`
-      const tier: 'frontier' | 'other' = FRONTIER_AGENTS.has(g.agent) && isFrontierModel(g.agent, modelId) ? 'frontier' : 'other'
-      const item: ClassifiedModel = { value, label, agent: g.agent, modelId, tier }
-      if (tier === 'frontier') frontier.push(item)
-      else other.push(item)
+      const label = OPENCODE_PROVIDERS[via] && display.includes(' / ') || display.toLowerCase().startsWith(g.agentName.toLowerCase()) ? display : `${g.agentName} · ${display}`
+      const short = models.filter(x => aliasOf(x) === modelId).map(x => x.id)
+      const aliases = short.flatMap(id => (g.agent === 'claude' ? [`${g.agent}:${id}`, id] : [`${g.agent}:${id}`]))
+      out.push({ value, label, agent: g.agent, modelId, group: OPENCODE_PROVIDERS[via]?.group ?? g.agentName, ...(aliases.length ? { aliases } : {}) })
     }
   }
-  return [...frontier, ...other]
+  return out
 }
 
 // ------------------------------------------------------------------------------- CSV abbreviations parser

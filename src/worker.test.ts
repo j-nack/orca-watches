@@ -1044,3 +1044,123 @@ test('summaries: a failed refresh keeps the older summary and shows no error', a
   assert.ok(!b.rows[0].summaryError)
   await w.deactivate()
 })
+
+function modelsMachine(opts: { bins: string[]; files?: Record<string, string>; local?: Record<number, string[]>; agents: string[]; responder?: (argv: string[]) => { code: number; stdout: string; stderr: string } }) {
+  const runs: string[][] & { inputs?: Array<string | undefined> } = []
+  runs.inputs = []
+  const files = opts.files ?? {}
+  main.useDeps({
+    home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined,
+    readText: async p => files[p] ?? null,
+    exists: p => opts.bins.some(b => p === '/home/test/.local/bin/' + b) || p in files,
+    run: async (argv, _ms, o) => {
+      runs.push(argv)
+      runs.inputs!.push(o?.input)
+      if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
+      if (argv[1] === 'agent' && argv[2] === 'installed') return { code: 0, stdout: JSON.stringify({ result: { agents: opts.agents.map(id => ({ id, name: id[0].toUpperCase() + id.slice(1) })) } }), stderr: '' }
+      if (argv[1] === 'agent' && argv[2] === 'models') return argv[4] === 'gemini'
+        ? { code: 1, stdout: '', stderr: 'unsupported' }
+        : { code: 0, stdout: JSON.stringify({ ok: true, result: { models: [{ id: argv[4] + '-model-1', label: 'Model 1' }] } }), stderr: '' }
+      if (argv[0] === '/usr/bin/curl') {
+        const url = argv[argv.length - 1]
+        const port = Number(/:(\d+)\//.exec(url)?.[1])
+        const ids = opts.local?.[port]
+        if (!ids) return { code: 7, stdout: '', stderr: 'curl: (7) Failed to connect' }
+        if (url.endsWith('/v1/models')) return { code: 0, stdout: JSON.stringify({ data: ids.map(id => ({ id })) }), stderr: '' }
+        return opts.responder ? opts.responder(argv) : { code: 1, stdout: '', stderr: 'no responder' }
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  })
+  return runs
+}
+const PI_MODELS = { '/home/test/.pi/agent/models.json': JSON.stringify({ providers: { llamacpp: { baseUrl: 'http://127.0.0.1:9931/v1' }, cloud: { baseUrl: 'https://api.example.com:4443/v1' } } }) }
+
+test('models: a model server running on this Mac is offered, including one on a port named in Pi', async () => {
+  const runs = modelsMachine({ bins: ['claude'], agents: ['claude'], files: PI_MODELS, local: { 9931: ['Qwen-9B', 'nomic-embed-text'], 11434: ['llama3.2'] } })
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }) })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  assert.deepEqual(st.availableModels.filter(x => x.agent === 'local').map(x => x.value).sort(), ['local:11434/llama3.2', 'local:9931/Qwen-9B'])
+  assert.ok(!runs.some(r => r[0] === '/usr/bin/curl' && r.some(a => a.includes('example.com') || a.includes(':4443'))))
+  await w.deactivate()
+})
+
+test('models: an agent whose command is not on this Mac, or that summaries cannot run, is not listed', async () => {
+  modelsMachine({ bins: ['claude'], agents: ['claude', 'grok', 'codex', 'cursor'] })
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }) })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  assert.deepEqual([...new Set(st.availableModels.map(x => x.agent))], ['claude'])
+  await w.deactivate()
+})
+
+test('models: Gemini CLI models are listed only when the CLI has a way to sign in', async () => {
+  const settingsPath = '/home/test/.gemini/settings.json'
+  const cases: Array<[Record<string, string>, boolean]> = [
+    [{ [settingsPath]: JSON.stringify({ security: { auth: { selectedType: 'gemini-api-key' } } }), '/home/test/.gemini/.env': 'OTHER=1\n' }, false],
+    [{ '/home/test/.gemini/.env': 'GEMINI_API_KEY=\nOTHER=1\n' }, false],
+    [{ '/home/test/.gemini/.env': '# GEMINI_API_KEY=abc123\n' }, false],
+    [{ '/home/test/.gemini/.env': 'export GEMINI_API_KEY="abc123"\n' }, true],
+    [{ '/home/test/.gemini/.env': 'GEMINI_API_KEY=abc123\n' }, true],
+    [{ [settingsPath]: JSON.stringify({ security: { auth: { selectedType: 'oauth-personal' } } }) }, false],
+    [{ [settingsPath]: JSON.stringify({ security: { auth: { selectedType: 'oauth-personal' } } }), '/home/test/.gemini/oauth_creds.json': '{}' }, true],
+  ]
+  for (const [files, shown] of cases) {
+    modelsMachine({ bins: ['gemini'], agents: ['gemini'], files })
+    const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }) })
+    const st = await w.request('watches.getSettings', { refreshTools: true })
+    assert.equal(st.availableModels.some(x => x.agent === 'gemini'), shown, JSON.stringify(files))
+    await w.deactivate()
+  }
+})
+
+test('summaries: a local model is called on 127.0.0.1 and its reply becomes the summary', async () => {
+  const reply = JSON.stringify({ choices: [{ message: { role: 'assistant', content: '{"title":"Local summary","waiting":"a reply","onFire":[],"changed":""}' } }] })
+  const runs = modelsMachine({ bins: [], agents: [], local: { 9931: ['Qwen-9B'] }, responder: () => ({ code: 0, stdout: reply, stderr: '' }) })
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'local:9931/Qwen-9B', summarizerBackup: 'none' }) })
+  await w.request('watches.list', { fresh: true })
+  const posted = () => runs.filter(r => r[0] === '/usr/bin/curl' && r.includes('http://127.0.0.1:9931/v1/chat/completions'))
+  for (let i = 0; i < 300 && !posted().length; i++) await new Promise(r => setTimeout(r, 10))
+  await new Promise(r => setTimeout(r, 80))
+  assert.equal(posted().length, 1)
+  const call = posted()[0]
+  assert.equal(call[1], '-q') // ignore ~/.curlrc
+  assert.equal(call[call.indexOf('--data-binary') + 1], '@-') // the watch's text goes over stdin, not in the process list
+  assert.equal(JSON.parse(runs.inputs![runs.indexOf(call)]!).model, 'Qwen-9B')
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary?.title, 'Local summary')
+  assert.equal(b.rows[0].summary?.by, 'local:9931/Qwen-9B')
+  await w.deactivate()
+})
+
+test('summaries: the Gemini CLI is told it may read its saved key in the summary folder (it skips ~/.gemini/.env in an untrusted folder)', async () => {
+  const seen: Array<Record<string, string | undefined> | undefined> = []
+  main.useDeps({
+    home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
+    exists: p => p === '/home/test/.local/bin/gemini',
+    run: async (argv, _ms, opts) => {
+      if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
+      if (argv[0].endsWith('/gemini')) {
+        seen.push(opts?.env as Record<string, string | undefined> | undefined)
+        return opts?.env?.GEMINI_CLI_TRUST_WORKSPACE === 'true'
+          ? { code: 0, stdout: SUMMARY_OK, stderr: '' }
+          : { code: 1, stdout: '', stderr: 'When using Gemini API, you must specify the GEMINI_API_KEY environment variable.' }
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  })
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'gemini:gemini-3.5-flash-lite', summarizerBackup: 'none' }) })
+  await w.request('watches.list', { fresh: true })
+  for (let i = 0; i < 300 && !seen.length; i++) await new Promise(r => setTimeout(r, 10))
+  await new Promise(r => setTimeout(r, 80))
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary?.by, 'gemini:gemini-3.5-flash-lite')
+  await w.deactivate()
+})
+
+test('models: an unreadable OpenCode config leaves every OpenRouter model listed', async () => {
+  modelsMachine({ bins: ['opencode'], agents: ['opencode'], files: { '/home/test/.config/opencode/opencode.json': '{ not json' } })
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }) })
+  const st = await w.request('watches.getSettings', { refreshTools: true })
+  assert.equal(st.availableModels.filter(x => x.agent === 'opencode').length, 1)
+  await w.deactivate()
+})

@@ -51,9 +51,10 @@ const settings = () => ({
   statusBarFormat: 'full',
   iconOverrides: {},
   availableModels: [
-    { value: 'claude-sonnet', label: 'Claude Sonnet', agent: 'claude', modelId: 'sonnet', tier: 'frontier' },
-    { value: 'codex', label: 'GPT-5 Codex', agent: 'codex', modelId: 'codex', tier: 'frontier' },
-    { value: 'ollama', label: 'Llama 3.2 (Ollama)', agent: 'ollama', modelId: 'llama3.2', tier: 'other' },
+    { value: 'local:11434/llama3.2', label: 'On this Mac · llama3.2', agent: 'local', modelId: '11434/llama3.2', group: 'On this Mac' },
+    { value: 'claude-sonnet', label: 'Claude Sonnet', agent: 'claude', modelId: 'sonnet', group: 'Claude' },
+    { value: 'codex', label: 'GPT-5 Codex', agent: 'codex', modelId: 'codex', group: 'Codex' },
+    { value: 'claude:claude-haiku-5-5', label: 'Claude · Haiku 5.5', agent: 'claude', modelId: 'claude-haiku-5-5', group: 'Claude', aliases: ['claude:haiku', 'haiku'] },
   ],
   tools: [
     { id: 'gmail', name: 'Email', kind: 'builtin', status: 'ready', statusNote: '2 added inboxes', enabled: true, description: 'Watches email.', setupHint: 'Add an inbox.', children: [
@@ -79,7 +80,7 @@ const settings = () => ({
   engineConfig: {
     macosNotify: true, slackBotSaved: false, slackReadSaved: false, slackDmUser: '', alertsChannel: '',
     phoneCmd: '', notifyCmd: '', healthPingUrl: '', ownEmails: 'me@example.com', defaultGoogle: '', orcaWake: true,
-    pickupModel: 'claude-sonnet', pickupBackupModel: 'none',
+    pickupModel: 'claude-sonnet', pickupBackupModel: 'haiku',
   },
   lastScanError: '',
 })
@@ -145,6 +146,11 @@ const driver = String.raw`
       document.querySelector('[data-settings-tab="models"]').click()
       await wait(40)
       ok('Models tab activates', !!document.querySelector('[data-settings-tab="models"].active'))
+      const sel = id => document.getElementById(id)
+      ok('Models are grouped by provider, each provider once', JSON.stringify([...sel('set-summarizer').querySelectorAll('optgroup')].map(g => g.label)) === JSON.stringify(['On this Mac', 'Claude', 'Codex', 'Other options']))
+      ok('A saved short name shows as the model it runs', sel('eng-pickup-backup').selectedOptions[0]?.textContent === 'Claude · Haiku 5.5' && !sel('eng-pickup-backup').querySelector('option[value="haiku"]'))
+      ok('Local models are offered for summaries', ['set-summarizer', 'set-backup'].every(id => !!sel(id).querySelector('option[value="local:11434/llama3.2"]')))
+      ok('Local models are not offered for closed-session write-ups', ['eng-pickup-model', 'eng-pickup-backup'].every(id => !sel(id).querySelector('option[value^="local:"]')))
       window.__requests.length = 0
       const sum = document.getElementById('set-summarizer')
       sum.value = 'codex'

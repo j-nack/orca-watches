@@ -51,20 +51,68 @@ test('tool discovery helpers classify aggregators, built-ins, setup status, and 
   assert.deepEqual(parseComposioInboxes('2 inboxes:\n  B@example.com\n  a@example.com\n'), ['a@example.com', 'b@example.com'])
 })
 
-test('classifyAndSortModels puts frontier models first ahead of other connected models', () => {
-  const out = classifyAndSortModels([
-    { agent: 'opencode', agentName: 'OpenCode', models: [{ id: 'opencode/deepseek-v4', label: 'DeepSeek V4' }] },
-    { agent: 'codex', agentName: 'Codex', models: [{ id: 'gpt-6-luna', label: 'GPT-6-Luna' }] },
-    { agent: 'claude', agentName: 'Claude', models: [{ id: 'claude-haiku-5-5', label: 'Haiku 5.5' }] },
-    { agent: 'antigravity', agentName: 'Antigravity', models: [{ id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' }, { id: 'gemini-pro-orchestrator', label: 'Orchestrator' }] },
+const m = (id: string, label = id, resolvedModel?: string) => ({ id, label, ...(resolvedModel ? { resolvedModel } : {}) })
+const REAL_GROUPS = [
+  { agent: 'opencode', agentName: 'OpenCode', models: [
+    m('opencode/big-pickle', 'OpenCode API / Big Pickle'),
+    m('opencode/gemini-4-neon', 'OpenCode API / Gemini 4 Neon'),
+    m('opencode/glm-5.3', 'OpenCode API / GLM-5.3'),
+    m('opencode-go/glm-5.3', 'OpenCode Go / GLM-5.3'),
+    m('openrouter/anthropic/claude-opus-5.5', 'OpenRouter / Claude Opus 5.5'),
+    m('openrouter/deepseek/deepseek-v4.1-flash', 'OpenRouter / DeepSeek V4.1 Flash'),
+    m('openrouter/deepseek/deepseek-v4.1-flash-1017', 'OpenRouter / DeepSeek V4.1 Flash 1017'),
+    m('openrouter/deepseek/deepseek-v4.1-flash-1017:tee', 'OpenRouter / DeepSeek V4.1 Flash 1017 (TEE)'),
+    m('openrouter/deepseek/deepseek-v4.1-flash-1214', 'OpenRouter / DeepSeek V4.1 Flash 1214'),
+  ] },
+  { agent: 'antigravity', agentName: 'Antigravity', models: [
+    m('gemini-4-neon', 'Gemini 4 Neon'), m('gemini-4-hydrogen', 'Gemini 4 Hydrogen'),
+    m('gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'), m('gemini-pro-orchestrator', 'Orchestrator (Carbon)'),
+    m('claude-opus-5-5', 'Claude Opus 5.5'), m('claude-sonnet-5-5', 'Claude Sonnet 5.5'),
+  ] },
+  { agent: 'claude', agentName: 'Claude', models: [
+    m('claude-opus-5-5', 'Opus 5.5', 'claude-opus-5-5'), m('claude-sonnet-5-5', 'Sonnet 5.5', 'claude-sonnet-5-5'), m('claude-opus-5', 'Opus 5', 'claude-opus-5'),
+    m('opus', 'Opus', 'claude-opus-5-5'), m('sonnet', 'Sonnet', 'claude-sonnet-5-5'),
+  ] },
+  { agent: 'codex', agentName: 'Codex', models: [m('gpt-6-luna', 'GPT-6-Luna')] },
+  { agent: 'local', agentName: 'On this Mac', models: [m('9931/Qwen3.5-9B-Q4_K_M', 'Qwen3.5-9B-Q4_K_M')] },
+]
+const ALLOW = ['deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-1214']
+
+test('model list: each model appears once, grouped by provider, local first', () => {
+  const out = classifyAndSortModels(REAL_GROUPS, { openrouterAllow: ALLOW })
+  assert.deepEqual(out.map(x => [x.group, x.value]), [
+    ['On this Mac', 'local:9931/Qwen3.5-9B-Q4_K_M'],
+    ['Claude', 'claude:claude-opus-5-5'],
+    ['Claude', 'claude:claude-sonnet-5-5'],
+    ['Claude', 'claude:claude-opus-5'],
+    ['Codex', 'codex:gpt-6-luna'],
+    ['Antigravity', 'antigravity:gemini-4-neon'],
+    ['Antigravity', 'antigravity:gemini-4-hydrogen'],
+    ['OpenCode Go', 'opencode:opencode-go/glm-5.3'],
+    ['OpenCode', 'opencode:opencode/big-pickle'],
+    ['OpenRouter', 'opencode:openrouter/deepseek/deepseek-v4.1-flash'],
+    ['OpenRouter', 'opencode:openrouter/deepseek/deepseek-v4.1-flash-1017'],
+    ['OpenRouter', 'opencode:openrouter/deepseek/deepseek-v4.1-flash-1214'],
   ])
-  assert.deepEqual(out.map(m => [m.value, m.tier]), [
-    ['claude:claude-haiku-5-5', 'frontier'],
-    ['codex:gpt-6-luna', 'frontier'],
-    ['antigravity:gemini-4-hydrogen', 'frontier'],
-    ['antigravity:gemini-pro-orchestrator', 'other'],
-    ['opencode:opencode/deepseek-v4', 'other'],
-  ])
+})
+
+test('model list: short Claude names fold into the model they run, so a saved "sonnet" still matches', () => {
+  const out = classifyAndSortModels(REAL_GROUPS)
+  const sonnet = out.find(x => x.value === 'claude:claude-sonnet-5-5')!
+  assert.deepEqual(sonnet.aliases, ['claude:sonnet', 'sonnet'])
+  assert.ok(!out.some(x => x.modelId === 'sonnet' || x.modelId === 'opus'))
+})
+
+test('model list: with no OpenRouter models set up in OpenCode, all of them stay', () => {
+  const out = classifyAndSortModels(REAL_GROUPS, { openrouterAllow: null })
+  assert.equal(out.filter(x => x.group === 'OpenRouter').length, 5)
+})
+
+test('parseSummary reads a local OpenAI-style reply, with or without think tags', () => {
+  const reply = (content: string) => JSON.stringify({ choices: [{ finish_reason: 'stop', index: 0, message: { role: 'assistant', content } }], object: 'chat.completion' })
+  assert.equal(parseSummary(reply('{"title":"Lease Email Follow-up","waiting":"Jon to reply","onFire":[],"changed":""}'))?.title, 'Lease Email Follow-up')
+  assert.equal(parseSummary(reply('<think>maybe {"title":"wrong"}</think>\n{"title":"Right one","waiting":"","onFire":[],"changed":""}'))?.title, 'Right one')
+  assert.equal(parseSummary(reply('<think>cut off while drafting {"title":"wrong"}')), null)
 })
 
 test('parseAbbreviationsCsv skips header row, handles quoted commas, and supports equals fallback', () => {
