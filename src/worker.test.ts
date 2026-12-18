@@ -222,6 +222,36 @@ test('open session refuses an older route whose original conversation is missing
   await w.deactivate()
 })
 
+test('open session for a watch started in an Orca chat shows the workspace and never resumes a second copy', async () => {
+  fakeMachine({
+    '/home/test/.claude/watch/watches/a1b2c3d4.json': JSON.stringify({
+      session_id: 'sess-chat-0001', owner_recorded: true,
+      orca: { chat: 'chat0001-aaaa-bbbb', worktree: 'ws-leases', agent: 'claude',
+        provider: { key: 'session_id', id: 'sess-chat-0001' } },
+    }),
+  })
+  const w = await mountWorker(main, {
+    host: host({
+      'agents.list': { agents: [] },
+      'agent.listSessions': { sessions: [{ sessionId: 'sess-chat-0001', agent: 'claude', title: 't', workspaceId: 'ws-leases', hostId: 'local', branch: null, createdAt: null, updatedAt: 1, messageCount: 1, totalTokens: 1, running: false }], truncated: false },
+      'agent.resume': { terminalId: 'term-copy', started: true },
+      'terminal.focus': { focused: true },
+      'workspace.open': { opened: true },
+    }),
+  })
+  const b = await w.request('watches.list', { fresh: true })
+  const row = b.rows.find(r => r.id === 'a1b2c3d4')!
+  assert.equal(row.workspaceId, 'ws-leases')
+  assert.deepEqual(row.sessionIds, ['sess-chat-0001'])
+  const opened = await w.request('watches.open', { id: 'a1b2c3d4' })
+  assert.equal(opened.ok, true)
+  assert.match(opened.message, /Orca chat/)
+  assert.deepEqual(w.host.callsOf('workspace.open').at(-1), { workspaceId: 'ws-leases' })
+  assert.equal(w.host.callsOf('agent.resume').length, 0)
+  assert.equal(w.host.callsOf('terminal.focus').length, 0)
+  await w.deactivate()
+})
+
 test('save card writes a temporary file, calls edit-card, reports problems and cleans up', async () => {
   const m = fakeMachine()
   const w = await mountWorker(main, { host: host() })
