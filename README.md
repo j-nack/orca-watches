@@ -3,7 +3,7 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.3-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.6.3)
+[![Version](https://img.shields.io/badge/version-0.7.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.7.0)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.6.3
+   https://github.com/j-nack/orca-watches#v0.7.0
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -131,7 +131,7 @@ Watches uses Orca's compact, monochrome visual language: neutral icon tiles, gra
 - **Rename and teach.** Give a watch your own title with the pencil; recent renames guide future summary titles.
 - **Guided card editing.** Edit watch cards in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`.
 - **Flexible alerts.** macOS notifications work out of the box. Optionally connect Slack Bot alerts, phone/SMS or any custom command/webhook (Quo, iMessage, Pushover, Discord, scripts), or a Healthchecks.io dead-man's switch — each with a **Test** button.
-- **Closed-session write-ups and wake.** The plugin reopens sleeping Orca sessions when a watch fires. For closed sessions, pick a write-up model and backup model for automatic failover.
+- **Closed-session write-ups and wake.** The plugin reopens sleeping Orca sessions when a watch fires: a terminal conversation is resumed in a new background terminal, and a chat in Orca's chat pane is sent one fixed line that wakes it in its own conversation, with the model and permission mode the chat keeps. A chat that is mid-turn or waiting on a person is never sent to; it gets the write-up instead. For closed sessions, pick a write-up model and backup model for automatic failover.
 - **Customizable status bar.** Choose Full, Compact, Count, or Hidden display. Unread `· N new` counts clear when you open **Changed**.
 - **Abbreviations.** Keep long terms short everywhere in titles and summaries with a searchable editor and CSV import/export.
 - **Portable choices.** Ticks, hidden sources, icons, renames, list display settings, preferences, and added connectors are backed up to `panel-settings.json` in the watch folder so a reinstall starts where you left off.

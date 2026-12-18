@@ -734,6 +734,17 @@ async function open(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
   if (!r.workspaceId && !overwrittenRoute) return { ok: false, message: 'Its folder is not an Orca workspace, so there is nothing to open here.' }
 
   let why = 'the watch did not record its session'
+  // A watch started in Orca's chat pane belongs to that chat. Resuming its conversation here would start a
+  // second copy of it in a terminal, so only the workspace is shown; the chat is open there.
+  const chat = (rec?.orca as { chat?: unknown } | undefined)?.chat
+  if (typeof chat === 'string' && chat) {
+    try {
+      await orca.host.call('workspace.open', { workspaceId: r.workspaceId })
+      return { ok: true, message: 'Opened its workspace; the watch belongs to an Orca chat there.' }
+    } catch {
+      return { ok: false, message: 'Could not open its workspace.' }
+    }
+  }
   if (r.sessionIds.length) {
     const focusRunning = async (wantIds: readonly string[]): Promise<boolean> => {
       try {
