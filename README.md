@@ -3,7 +3,7 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.7.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.7.0)
+[![Version](https://img.shields.io/badge/version-0.8.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.8.0)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.7.0
+   https://github.com/j-nack/orca-watches#v0.8.0
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -131,7 +131,8 @@ Watches uses Orca's compact, monochrome visual language: neutral icon tiles, gra
 - **Rename and teach.** Give a watch your own title with the pencil; recent renames guide future summary titles.
 - **Guided card editing.** Edit watch cards in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`.
 - **Flexible alerts.** macOS notifications work out of the box. Optionally connect Slack Bot alerts, phone/SMS or any custom command/webhook (Quo, iMessage, Pushover, Discord, scripts), or a Healthchecks.io dead-man's switch — each with a **Test** button.
-- **Closed-session write-ups and wake.** The plugin reopens sleeping Orca sessions when a watch fires: a terminal conversation is resumed in a new background terminal, and a chat in Orca's chat pane is sent one fixed line that wakes it in its own conversation, with the model and permission mode the chat keeps. A chat that is mid-turn or waiting on a person is never sent to; it gets the write-up instead. For closed sessions, pick a write-up model and backup model for automatic failover.
+- **Closed-session write-ups and wake.** The plugin reopens sleeping Orca sessions when a watch fires: a terminal conversation is resumed in a new background terminal, and a chat in Orca's chat pane is sent one fixed line that wakes it in its own conversation, with the model and permission mode the chat keeps. A chat that is mid-turn or waiting on a person is never sent to; it gets the write-up instead. After a Mac restart the wake opens Orca if it is not running (it does not take the foreground), waits for it, and tries again on each sweep for 20 minutes before falling back to the write-up; a chat Orca no longer lists is resumed by its conversation in a background terminal in the same workspace. For closed sessions, pick a write-up model and backup model for automatic failover.
+- **Restart and downtime notes.** The watcher records when it last ran. When a sweep runs after a long silence (a restart, a shutdown, a long sleep), every watch that fires on that catch-up says so: "this Mac was not checking watches from … to … (41 hours); it restarted at …", in the write-up and the notice. Changes made while nobody was checking are still found, because each watch compares against its saved baseline.
 - **Customizable status bar.** Choose Full, Compact, Count, or Hidden display. Unread `· N new` counts clear when you open **Changed**.
 - **Abbreviations.** Keep long terms short everywhere in titles and summaries with a searchable editor and CSV import/export.
 - **Portable choices.** Ticks, hidden sources, icons, renames, list display settings, preferences, and added connectors are backed up to `panel-settings.json` in the watch folder so a reinstall starts where you left off.
@@ -173,6 +174,8 @@ Direct API pollers spend zero AI tokens while checking; models are involved only
 | **Email inbox will not add** | Microsoft 365/Outlook.com require **Apple Mail on this Mac**; keep Mail open. Other providers work with an app password. |
 | **Summaries are missing or wrong model** | Open **Settings → Models** and choose a connected primary/backup model, a custom command, or Off. |
 | **Missed Healthchecks.io check-in** | Make sure the Mac is awake and the watcher is running, then run **Test all sources** under **Settings → Watcher**. |
+| **Watches stop while the Mac restarts** | The watcher is a login item, so nothing runs while a FileVault Mac waits at its unlock screen. Turn off automatic macOS update installs (or restart with `sudo fdesetup authrestart`), and give the Healthchecks.io check a short grace (`watch.py setup-health --grace 600`) so a silent Mac is noticed within about 25 minutes. |
+| **A watch fired but its chat was not woken after a restart** | Orca must be running to take the message. The wake opens it, but you can turn that off with `"orca_autostart": false` in `config.json`, or change the wait with `"orca_wait_minutes"` (default 20). `"gap_minutes"` sets how long a silence counts as downtime (default 20). |
 | **Watch UI looks stale after an update** | Reopen the Watches panel or restart Orca. |
 
 ## Develop
