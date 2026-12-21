@@ -32,8 +32,18 @@ json.dump(st, open(S, "w"))
 def out(result, error=None):
     print(json.dumps({"ok": error is None, "result": result, **({"error": error} if error else {})}))
     sys.exit(0)
+up = st.get("orca_up", True)
+if a[:1] == ["status"]:
+    out({"app": {"running": up}, "runtime": {"reachable": up, "state": "ready" if up else "stopped"}}) if not st.get("status_error") or up else out(None, {"code": "runtime_unavailable"})
+if a[:1] == ["open"]:
+    if st.get("open_starts_orca"):
+        st["orca_up"] = True
+        json.dump(st, open(S, "w"))
+    out({"opened": True})
+if not up:
+    out(None, {"code": "runtime_unavailable"})
 if a[:2] == ["agent", "show"]:
-    out(None, {"code": "not_found"}) if st.get("chat_gone") else out({"places": st.get("places", [])})
+    out(None, {"code": "agent_unknown"}) if st.get("chat_gone") else out({"places": st.get("places", [])})
 if a[:2] == ["agent", "send"]:
     r = st.get("chat_send", {"status": "accepted", "receipt": {"requestId": "req-0001-abcd"}})
     out(None, r["error"]) if "error" in r else out(r)
@@ -167,7 +177,7 @@ class ChatWakeTests(unittest.TestCase):
             ({"places": [dict(IDLE[0], state="waiting")]}, "waiting on a person"),
             ({"places": [dict(IDLE[0], state="blocked")]}, "waiting on a person"),
             ({"places": []}, "closed"),
-            ({"chat_gone": True}, "not running"),
+            ({"chat_gone": True}, "no longer knows"),
             ({"places": [dict(IDLE[0], agent="codex")]}, "different agent"),
             ({"chat_send": {"error": {"code": "agent_send_refused"}}}, "agent_send_refused"),
             ({"chat_wait": {"status": "refused"}}, "refused"),
