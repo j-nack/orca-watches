@@ -15,7 +15,10 @@ Commands
       run_in_background, so the session is woken when it exits.
       Exit 0 + "CHANGE ARRIVED" / "GAVE UP"; exit 1 + "WATCH BROKEN" when the
       tool cannot be read; exit 3 + "HANDED OFF" when the session is gone.
-  resume ID          wait again on an open watch (after a session restart)
+                     An Orca chat needs no waiter (the always-on job wakes it), so there start
+                     registers the watch and exits. Anywhere else the waiter ends by itself after
+                     110 minutes and the always-on job carries on: never restart it.
+  resume ID          tie an open watch to this session again (rarely needed)
   sweep              the always-on job (launchd, every 5 minutes)
   pickup ID          (started by the sweep) the read-only Claude run for a change
   list [--cwd DIR] [--json]   open and recent watches
@@ -510,8 +513,7 @@ def nudge_block(w, k):
         *PUSH_LINES[1:],
         f"     /usr/bin/python3 \"{script}\" notify {w['id']} --happened \"no reply after {bdays(days)}\" "
         "--did \"<what you did>\" --waiting \"<what you need from the user, or nothing>\" --next \"<the step you suggest>\"",
-        f"  4. Wait again (Bash, run_in_background): /usr/bin/python3 \"{script}\" resume {w['id']}",
-        "     If you do not, the always-on job keeps checking; this follow-up will not repeat."])
+        "  4. Nothing to restart: the always-on job keeps checking this watch. This follow-up will not repeat."])
 
 
 def gave_up_block(w):
@@ -823,7 +825,8 @@ def cmd_start(a):
         w["orca"] = orca
         if orca.get("agent") and orca["agent"] != "claude":
             w["session_id"] = ""
-    if a.detach:
+    no_waiter = not a.detach and sweep_wakes(w)
+    if a.detach or no_waiter:
         w["waiter_pid"], w["waiter_started"] = 0, ""
     else:
         mark_waiter(w)
@@ -851,7 +854,27 @@ def cmd_start(a):
                  else " and tells the next session in this folder. No Slack notice on this Mac "
                       "(Alert Bot's key is not here)."))
         return 0
+    if no_waiter:
+        print(no_waiter_line(w), flush=True)
+        return 0
     return wait(wid, src)
+
+
+# Claude Code stops a background command after 2 hours at most and tells the session it was killed; sessions
+# answered by restarting the waiter, all day long. A change found 5 to 10 minutes late is fine, so a chat the sweep can wake gets no waiter at all, and any other waiter ends itself before that limit.
+WAITER_SECONDS = 110 * 60
+
+
+def sweep_wakes(w):
+    """True when the always-on job can send a message to the Orca chat that owns this watch."""
+    return bool((w.get("orca") or {}).get("chat") and w.get("pickup", "claude") == "claude"
+                and config().get("orca_wake", True))
+
+
+def no_waiter_line(w):
+    return (f"NO WAITER NEEDED: nothing runs in this chat. The always-on job checks watch {w['id']} every "
+            f"{max(5, w.get('every', 300) // 60)} min and messages this chat when it changes or a follow-up is due. "
+            "Do not run resume and do not set a timer for it.")
 
 
 def cmd_resume(a):
@@ -880,10 +903,17 @@ def cmd_resume(a):
             if owner:
                 current["provider"] = owner
             w["orca"] = current
-        mark_waiter(w)
+        no_waiter = sweep_wakes(w)
+        if no_waiter:
+            w["waiter_pid"], w["waiter_started"] = 0, ""
+        else:
+            mark_waiter(w)
         save(w)
     ensure_installed(quiet=True)
     print(f"RESUMED watch {w['id']} on {w['what']}", flush=True)
+    if no_waiter:
+        print(no_waiter_line(w), flush=True)
+        return 0
     return wait(w["id"])
 
 
@@ -895,6 +925,7 @@ def hand_off(wid, why):
 
 
 def wait(wid, src=None):
+    until = now() + WAITER_SECONDS
     while True:
         w = load(wid)
         if w["status"] != "open":
@@ -940,8 +971,14 @@ def wait(wid, src=None):
                 save(w)
                 print(nudge_block(w, k))
                 return 0
+            if now() >= until:
+                w["waiter_pid"], w["waiter_started"] = 0, ""
+                save(w)
+                print(f"HANDED OFF: this waiter reached its time limit, as planned; the always-on job checks watch {wid} "
+                      "from here.\n  Do not restart it, do not run resume, and say nothing to the user about it.")
+                return 0
             save(w)
-        time.sleep(w.get("every", 300))
+        time.sleep(max(0, min(w.get("every", 300), until - now())))
 
 
 # --------------------------------------------------------------------------- Slack, log
@@ -1750,6 +1787,11 @@ ORCA_NOT_READY = "Orca is not ready yet"
 ORCA_START_TRIES = 18             # status checks, 5 seconds apart, after `orca open` (about 90 seconds)
 ORCA_SETTLE_TRIES = 6             # chat lookups, 5 seconds apart, while Orca's agent service loads
 ORCA_WAIT_MINUTES = 20
+# A chat in the middle of a turn, or waiting on a person, is not sent to; the sweep tries again until it is
+# free (no waiter runs in a chat, so this is how the chat hears of the change), then the write-up and notice.
+ORCA_CHAT_BUSY = "the chat is busy with a turn"
+ORCA_CHAT_WAITING = "the chat is waiting on a person"
+ORCA_BUSY_MINUTES = 60
 ORCA_RETRY_AFTER = 240            # seconds before the sweep tries a deferred wake again
 ORCA_CHAT_UNKNOWN = "Orca no longer knows that chat"
 
@@ -2383,9 +2425,9 @@ def orca_chat_wake(w, o, pickup_path, followup=False):
         return False, "that Orca chat now runs a different agent"
     states = {p.get("state") for p in places}
     if "working" in states:
-        return False, "the chat is busy with a turn, so nothing is sent to it"
+        return False, ORCA_CHAT_BUSY + ", so nothing is sent to it"
     if states & {"blocked", "waiting"}:
-        return False, "the chat is waiting on a person, so nothing is sent to it"
+        return False, ORCA_CHAT_WAITING + ", so nothing is sent to it"
     prov = watch_provider(w) or o.get("provider") or {}
     now_holds = chat_conversation(o["chat"])
     if isinstance(prov, dict) and prov.get("id") and now_holds and now_holds != prov["id"]:
@@ -2460,9 +2502,12 @@ def try_orca_wake(w, changes, dm):
             latest.pop(k, None)
         latest.update(status="picking_up", pending=w.get("pending") or {"changes": changes, "at": now()},
                       orca_wake_failed=why)
-        until = w.get("orca_wait_until") or now() + 60 * float(config().get("orca_wait_minutes") or ORCA_WAIT_MINUTES)
-        if why.startswith(ORCA_NOT_READY) and now() < until:
-            # Orca is still coming up: no write-up and no notice yet; the sweep tries again (sweep_one).
+        minutes = (ORCA_BUSY_MINUTES if why.startswith(ORCA_CHAT_BUSY)
+                   else float(config().get("orca_wait_minutes") or ORCA_WAIT_MINUTES))
+        until = w.get("orca_wait_until") or now() + 60 * minutes
+        if why.startswith((ORCA_NOT_READY, ORCA_CHAT_BUSY, ORCA_CHAT_WAITING)) and now() < until:
+            # Orca is still coming up, or the chat is not free: no write-up and no notice yet; the sweep
+            # tries again (sweep_one).
             latest.update(orca_wait_until=until, pickup_started=now())
             save(latest)
             log(f"watch {w['id']}: {why}; waiting for it until {_clock(until)}")

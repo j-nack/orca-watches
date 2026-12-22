@@ -173,9 +173,6 @@ class ChatWakeTests(unittest.TestCase):
 
     def test_a_chat_that_cannot_take_it_falls_back_to_the_write_up(self):
         cases = [
-            ({"places": [dict(IDLE[0], state="working")]}, "busy"),
-            ({"places": [dict(IDLE[0], state="waiting")]}, "waiting on a person"),
-            ({"places": [dict(IDLE[0], state="blocked")]}, "waiting on a person"),
             ({"places": []}, "closed"),
             ({"chat_gone": True}, "no longer knows"),
             ({"places": [dict(IDLE[0], agent="codex")]}, "different agent"),
