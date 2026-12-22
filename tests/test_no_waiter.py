@@ -99,6 +99,19 @@ class NoWaiterTests(Base):
                 self.assertEqual((ran, len(self.sends())), ([], 1))
                 self.assertNotIn("orca_wait_until", w)
 
+    def test_the_last_day_wakes_the_chat_and_retries_when_busy(self):
+        for state, extra, status, sends, dms in (("done", {}, "expired", 1, 1), ("working", {}, "picking_up", 0, 0),
+                                                 ("working", {"orca_wait_until": time.time() - 5}, "expired", 0, 1)):
+            with self.subTest(state=state, extra=extra):
+                rec = dict(self.record, status="open", source="fake", target={"task": "t"}, baseline={"v": 1},
+                           expires=time.time() - 5, every=300, **extra)
+                rec.pop("pending")
+                watch.save(rec)
+                self.set_orca(places=[dict(IDLE[0], state=state)])
+                ran, sent = self.sweep()
+                self.assertEqual((ran, watch.load(rec["id"])["status"], len(self.sends()), len(sent)),
+                                 ([], status, sends, dms))
+
     def test_a_chat_still_busy_at_the_deadline_gets_the_write_up(self):
         w, ran, dms = self.fire(record=dict(self.record, orca_wait_until=time.time() - 5),
                                 places=[dict(IDLE[0], state="working")])
