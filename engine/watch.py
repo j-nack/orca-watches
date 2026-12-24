@@ -2532,8 +2532,12 @@ def cmd_report(a, dm=None):
             owed = w.pop("await_report", None) or {}
             w["report"] = {"at": now(), "needs": needs[:400]}
             save(w)
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         print(f"No watch with the id {a.id}; nothing was recorded.")
+        return 1
+    except OSError as e:                         # an agent whose sandbox keeps it out of this folder
+        print(f"Could not record it ({e.strerror}). Say it in your reply; the watcher tells the person by itself "
+              "a few minutes after this turn ends.")
         return 1
     if not needs:
         print(f"RECORDED: watch {a.id} was handled; nothing was sent.")
@@ -2542,12 +2546,34 @@ def cmd_report(a, dm=None):
         print(f"RECORDED: watch {a.id} is set to quiet, so nothing was sent. Tell the person here.")
         return 0
     label = w.get("label") or w["what"]
-    if not tell_or_keep(w, dm or slack_dm, owed, dm_text(
-            label, owed.get("happened") or "it fired.", "The session that owns it has looked.", needs, session_place(w))):
+    text = dm_text(label, owed.get("happened") or "it fired.", "The session that owns it has looked.", needs,
+                   session_place(w))
+    if dm is None:
+        # The always-on job sends it: macOS lets that job text a phone and reach the Keychain, and may refuse
+        # both to whatever app this session runs in.
+        with watch_lock(a.id):
+            latest = load(a.id)
+            latest["await_report"] = dict(owed or {"at": now()}, text=text)
+            save(latest)
+        if run_sweep_now():
+            print(f"RECORDED: the watcher is telling the person about watch {a.id} now.")
+            return 0
+    if not tell_or_keep(w, dm or slack_dm, owed, text):
         print("NOTICE NOT SENT. Tell the person here; the watcher will try again in about 5 minutes.")
         return 1
     print(f"TOLD the person about watch {a.id}.")
     return 0
+
+
+def run_sweep_now():
+    """Start the always-on job at once instead of at its next 5 minutes. False when it is not loaded."""
+    if os.environ.get("WATCH_NO_LAUNCHD"):
+        return False
+    try:
+        return subprocess.run(["/bin/launchctl", "kickstart", f"gui/{os.getuid()}/{LABEL}"], capture_output=True,
+                              timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def session_place(w):
@@ -2943,14 +2969,14 @@ def cmd_sweep(a, dm=None, launcher=None, alert=None):
         note_sweep_gap()
     except Exception:
         log("could not record the sweep time\n" + traceback.format_exc())
-    for w in all_watches():
+    for w in all_watches():              # first, so a person who is needed never waits behind slow tool checks
         if w.get("await_report"):
             try:
                 check_report(w, dm)
-                w = load(w["id"])
             except Exception:
                 counts["errors"] += 1
                 log(f"watch {w.get('id')}: report check error\n" + traceback.format_exc())
+    for w in all_watches():
         if w["status"] not in ("open", "picking_up"):
             continue
         counts["open"] += 1

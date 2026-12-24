@@ -117,6 +117,29 @@ class AlertLevelTests(base.ChatWakeTests):
         self.assertNotIn("await_report", w)
         self.assertEqual(dms, [])
 
+    def test_the_always_on_job_sends_what_the_session_reports(self):
+        a = type("A", (), {"id": self.record["id"], "needs": "Approve it", "handled": False})()
+        for loaded, direct in ((True, 0), (False, 1)):
+            with self.subTest(loaded=loaded), patch.object(watch, "run_sweep_now", return_value=loaded), \
+                    patch.object(watch, "slack_dm", return_value={"ts": "1"}) as dm:
+                self.fire()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(watch.cmd_report(a), 0)
+                self.assertEqual(dm.call_count, direct)
+                sent = self.check("working")                # due now, whatever the session is doing
+                self.assertEqual(len(sent), 1 - direct)
+                self.assertTrue(direct or "Approve it" in sent[0])
+                self.assertEqual(self.check(), [])
+
+    def test_a_sandboxed_agent_is_told_what_happens_next(self):
+        self.fire()
+        with patch.object(watch, "save", side_effect=PermissionError(1, "Operation not permitted")):
+            code, sent, out = self.report(("needs", "x"))
+        self.assertEqual((code, sent), (1, []))
+        self.assertIn("the watcher tells the person by itself", out)
+        self.age(300)
+        self.assertEqual(len(self.check()), 1)
+
     # ---- no report
     def test_silence_is_never_taken_as_handled(self):
         for state, age, notices in (("done", 60, 0), ("done", 300, 1), ("blocked", 300, 1), ("waiting", 300, 1),
