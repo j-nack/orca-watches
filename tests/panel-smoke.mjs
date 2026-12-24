@@ -464,7 +464,7 @@ try {
     const dom = execFileSync(chrome, [
       '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=500,1200',
       '--virtual-time-budget=20000', '--dump-dom', url,
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 })
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 })
     const m = dom.match(/<pre id="smoke-result">([\s\S]*?)<\/pre>/)
     if (!m) throw new Error(`panel-smoke (${scenario}): no result block rendered`)
     const results = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'))

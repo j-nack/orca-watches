@@ -3,16 +3,16 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.8.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.8.0)
+[![Version](https://img.shields.io/badge/version-0.10.1-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.10.1)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
 <p align="center">
-  <img src="docs/watches-list.png" width="32%" alt="Watches list showing wrapped summaries, metadata, and a labeled session group" />
-  <img src="docs/watches-detail.png" width="32%" alt="Watch detail with session controls, summary, and formatted watch card" />
-  <img src="docs/watches-settings.png" width="32%" alt="Tabbed Watches settings showing built-in sources and connected Orca connectors" />
+  <img src="docs/watches-list.png" width="32%" alt="Watches list grouped by repo, with short titles, summaries, and two watches from the same session" />
+  <img src="docs/watches-detail.png" width="32%" alt="Watch detail with session controls, how the watch tells you, and its card" />
+  <img src="docs/watches-alerts.png" width="32%" alt="Alerts settings with the usual alert level and the notification channels" />
 </p>
-<p align="center"><sub>List · detail · settings — Watches 0.5.0 with example data.</sub></p>
+<p align="center"><sub>List · detail · alerts — Watches 0.10.1 with example data.</sub></p>
 
 **Contents:** [Why Watches](#why-watches) · [Requirements](#requirements) · [Install](#install) · [Quick start](#quick-start) · [Watchable sources](#watchable-sources) · [Settings](#settings) · [Features](#features) · [How it works](#how-it-works) · [Privacy & security](#privacy--security) · [Troubleshooting](#troubleshooting) · [Develop](#develop) · [Known limitations](#known-limitations) · [License](#license)
 
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.8.0
+   https://github.com/j-nack/orca-watches#v0.10.1
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -49,12 +49,15 @@ To update later: **Settings → Plugins → Watches → Update**, or run:
 orca plugin update j-nack.watches
 ```
 
+An install from a version tag, like the one above, moves to the newest version tag.
+
 ## Quick start
 
 1. Open the **Watches** panel from the bell icon in Orca's right sidebar, the status bar item, or the command palette (**Watches: show the panel**).
 2. Open **Settings → Watcher** and click **Install & start watcher**. This installs the five-minute background watcher in `~/.watch`.
 3. Open **Settings → Sources** and enable the tools you use. Add an email inbox, save an API key, or connect a service in Orca; **Test all sources** verifies credentials and connectivity.
 4. Ask an agent to watch something — for example, *“Watch the vendor email thread for a reply and let me know.”* The agent proposes a watch card, starts the watch, and is woken when it fires.
+5. Decide how loud it should be under **Settings → Alerts → When a watch fires, tell me**. The default, **Only when I’m needed**, stays silent while a chat handles the change.
 
 The watcher checks every five minutes while your Mac is awake. A watch can also be resumed in a new conversation: it remembers the session that started it. Use **Switch session** only when you want to move it deliberately.
 
@@ -120,14 +123,18 @@ Settings has five tabs. Changes auto-save; the sticky bar shows **Saving…**, *
 | **Display** | Status bar display format, plus the abbreviations manager with search, inline editing, and CSV import/export |
 | **Watcher** | Background watcher state, install/restart, watch-folder paths, and **Test all sources** with a copyable diagnostic report |
 
-List rows are customizable too: use the sliders button beside **Search watches** to choose **Comfortable** or **Compact** density, title lines, which metadata fields appear, and whether watches from the same agent session are grouped. Same-session groups have a collapsible header with a count badge.
+<p align="center">
+  <img src="docs/watches-settings.png" width="45%" alt="Sources settings showing built-in sources and connectors found in Orca" />
+</p>
+
+List rows are customizable too: use the sliders button beside **Search watches** to choose **Comfortable** or **Compact** density, title lines, which metadata fields appear, and whether watches from the same agent session are grouped. Same-session groups have a collapsible header with a count badge. A repo or bot name is shown once, as the heading, and not repeated on the rows under it.
 
 Watches uses Orca's compact, monochrome visual language: neutral icon tiles, grayscale checkboxes, quiet borders, and no status colors. State is carried by wording and glyphs instead — `checked`, `changed`, `gave up`, `stopped`, and a warning triangle when a watch cannot read its tool — so it stays readable in light and dark themes without competing with Orca's own accents. The status bar item stays neutral too.
 
 ## Features
 
 - **Glanceable list with smart grouping.** Compact monochrome rows that match Orca's chrome: wrapped titles, short summaries, selected metadata, search, filters, sort, repo grouping, and linked-session grouping.
-- **Short summaries with primary + backup models.** Each watch gets a short title, a “waiting for” line, what changed, and “when it fires” bullets. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode. With a llama.cpp model server, a model that wasn’t already in memory is unloaded again as soon as the summaries are written.
+- **Short summaries with primary + backup models.** Each watch gets a short title that says who or what it waits on and the topic (for email, taken from the subject line), a “waiting for” line, what changed, and “when it fires” bullets. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode. With a llama.cpp model server, a model that wasn’t already in memory is unloaded again as soon as the summaries are written.
 - **Rename and teach.** Give a watch your own title with the pencil; recent renames guide future summary titles.
 - **Guided card editing.** Edit watch cards in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`.
 - **Told only when it matters.** By default a watch stays silent while a chat handles the change, and tells you when no chat could take it, when the chat needs you, or when it stops without saying. Set your usual level in **Settings → Alerts** (only when needed, every time, message but never phone, or nothing); an agent can suggest a different one for a single watch, and you can change it on that watch. This works the same for every agent: the watcher sends the notice, not the agent.
@@ -184,7 +191,8 @@ Direct API pollers spend zero AI tokens while checking; models are involved only
 ```sh
 orca plugin test .          # worker and logic tests (machine mocked out)
 node tests/panel-smoke.mjs  # real panel HTML/CSS/JS driven in headless Chrome (needs Google Chrome or CHROME_BIN)
-node tests/panel-layout.mjs   # nothing cut off at any panel width
+node tests/panel-layout.mjs # nothing cut off at any panel width
+node tests/readme-shots.mjs # redraw the README screenshots from the real panel
 python3 -m unittest discover -s tests -p 'test_*.py'
 orca plugin validate .      # validate manifest and capabilities
 npx -p typescript@5 tsc -p . --noEmit
@@ -198,8 +206,8 @@ Project layout:
 | [`engine/`](engine) | Bundled Python watcher, source pollers, and setup helpers |
 | [`src/`](src) | Orca worker, protocol, shared logic, and worker tests |
 | [`panel/`](panel) | Sidebar HTML/CSS/JS and icon set |
-| [`tests/`](tests) | Engine regression tests and the browser panel smoke harness |
-| [`docs/`](docs) | README screenshots and design notes |
+| [`tests/`](tests) | Engine regression tests, the browser panel checks, and the README screenshot script |
+| [`docs/`](docs) | README screenshots |
 | [`INSTRUCTIONS.md`](INSTRUCTIONS.md) | Instructions loaded by agents using Watches |
 
 Contributions and bug reports are welcome — open an issue or pull request on [GitHub](https://github.com/j-nack/orca-watches). For release or plugin behavior details, see the [Orca plugin docs](https://orca.dev).
