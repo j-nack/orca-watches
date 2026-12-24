@@ -1,5 +1,5 @@
 // Pure helpers shared by the worker and the panel: no host calls, so tests call them directly.
-import { ALERT_LEVELS, type AlertLevel, type Bucket, type WatchRow } from './protocol'
+import { ALERT_LEVELS, type AlertLevel, type BotFolder, type Bucket, type WatchRow } from './protocol'
 
 export const ID = /^[0-9a-f]{8}$/
 export const SESSION_ID = /^[A-Za-z0-9_-]{8,120}$/
@@ -161,6 +161,7 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
     source: str(listed.source),
     what: str(listed.what),
     waitingFor: str(listed.waiting_for),
+    waitingText: '',
     nextStep: str(listed.next_step),
     onFire: str(listed.on_fire),
     started: num(listed.started) ?? num(rec?.created),
@@ -175,6 +176,8 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
     workspaceId: '',
     workspaceName: '',
     repo: '',
+    bot: '',
+    botFolder: '',
     name: '',
     summary: null,
     sessionIds,
@@ -256,8 +259,8 @@ export function ownerFirstName(name: string): string {
   return /^\p{L}[\p{L}'-]+$/u.test(first) && !WORD_NAMES.has(first.toLowerCase()) ? first : ''
 }
 
-/** Card text without what a small model copies when it should not: the owner's name, ids, addresses, numbers and paths. */
-export function scrubForSummary(text: string, owner = ''): string {
+/** Text about the owner, said to the owner: their name becomes "you" or "your". */
+export function toYou(text: string, owner: string): string {
   let t = text
   const first = ownerFirstName(owner)
   if (first) {
@@ -269,6 +272,26 @@ export function scrubForSummary(text: string, owner = ''): string {
       .replace(new RegExp(`(?<![\\p{L}\\p{N}@./_-])${n}(?![\\p{L}\\p{N}@_-]|\\.\\p{L}|\\s+\\p{Lu}\\p{Ll})`, 'gu'), 'you')
   }
   return t
+}
+
+/** What a watch waits for, in the card's own words, without the ids and link addresses only an agent needs. */
+export function waitingText(text: string, owner = ''): string {
+  const t = toYou(text, owner)
+    .replace(/\[([^\]]*)\]\((?:https?:|[a-z]+:)[^)]*\)/gi, '$1')
+    .replace(/\s*\((?:<?https?:\/\/[^)]*|[CDGU][A-Z0-9]{8,}|(?:message id|msg|ts|id|automation) [^)]*)\)/g, '')
+    .replace(/<?https?:\/\/\S+/g, ' ')
+    .replace(/\b(on|in) ((?:ClickUp|Slack|Gmail) )?(task|thread|message|comment|ticket|page) #?(?=[0-9a-z_-]*\d)[0-9a-z_-]{8,}\b/gi, '$1 the $2$3')
+    .replace(/\b(task|thread|message|comment|ticket|page|watch|automation|id) #?(?=[0-9a-z_-]*\d)[0-9a-z_-]{8,}\b/gi, '$1')
+    .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{12,}\b/g, ' ')
+    .replace(/\s+([,.;:)])/g, '$1')
+    .replace(/^[-*•\s]+/, '')
+  const out = clip(t, 400)
+  return out.charAt(0).toUpperCase() + out.slice(1)
+}
+
+/** Card text without what a small model copies when it should not: the owner's name, ids, addresses, numbers and paths. */
+export function scrubForSummary(text: string, owner = ''): string {
+  return toYou(text, owner)
     .replace(/\[([^\]]*)\]\((?:https?:|[a-z]+:)[^)]*\)/gi, '$1')
     .replace(/<?https?:\/\/\S+/g, ' ')
     .replace(/<[^<>\s]+@[^<>\s]+>/g, ' ')
@@ -375,6 +398,28 @@ export function repoOf(cwd: string, ws: Workspace | null): string {
   const ow = cwd.match(/\/(?:orca\/workspaces|\.orca-workspaces)\/([^/]+)\//)
   if (ow) return ow[1]
   return folderName(cwd)
+}
+
+/** The bot home a path is inside (`<home>/.orca/bots/<name>`), or ''. */
+export function botHomeOf(path: string, home: string): string {
+  const root = `${home}/.orca/bots/`
+  const name = path.startsWith(root) ? path.slice(root.length).split('/')[0] : ''
+  return name ? root + name : ''
+}
+
+/** Orca's sidebar folders and the bots filed in each, from its saved copy; anything unexpected is left out. */
+export function parseBotFolders(raw: string): { folders: BotFolder[]; folderOf: Record<string, string> } {
+  const folders: BotFolder[] = []
+  const folderOf: Record<string, string> = {}
+  let list: unknown
+  try { list = (JSON.parse(raw) as { folders?: unknown } | null)?.folders } catch { /* not there yet */ }
+  for (const f of Array.isArray(list) ? list : []) {
+    if (!f || typeof f.id !== 'string' || !f.id || typeof f.name !== 'string' || !f.name.trim()) continue
+    folders.push({ id: f.id, name: clip(f.name.trim(), 60) })
+    // A bot is filed under "<computer>/<bot id>"; only this Mac's bots own watches here.
+    for (const k of Array.isArray(f.keys) ? f.keys : []) if (typeof k === 'string' && k.startsWith('local/')) folderOf[k.slice(6)] ??= f.id
+  }
+  return { folders, folderOf }
 }
 
 export function folderName(path: string): string {

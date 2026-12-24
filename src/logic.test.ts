@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import {
   applyCardEdits, classifyAndSortModels, isAggregatorName, matchBuiltinForMcp, parseAbbreviationsCsv,
-  ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, withoutHome, writeUpBody,
+  ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, withoutHome, botHomeOf, parseBotFolders, writeUpBody, waitingText,
 } from './logic'
 
 test('parseCard and applyCardEdits update edited sections while preserving untouched ones', () => {
@@ -162,6 +162,14 @@ test('summary text: the owner becomes "you", other people and ordinary words sta
   assert.equal(scrubForSummary('Nothing to swap', ''), 'Nothing to swap')
 })
 
+test('waiting for: the card\'s own words, said to the owner, without ids', () => {
+  assert.equal(waitingText("Pat answers Sam's question on [the thread](https://example.com/x) in #ops (C0ABCDEFGH1), task 86b7abc12: the unit 27 plan.", 'Sam Lee'),
+    'Pat answers your question on the thread in #ops, task: the unit 27 plan.')
+  assert.equal(waitingText('a reply from ann@example.com (or anyone at Gate Co)', ''), 'A reply from ann@example.com (or anyone at Gate Co)')
+  assert.equal(waitingText('A reply from Pat on ClickUp task 868abc7kw saying when'), 'A reply from Pat on the ClickUp task saying when')
+  assert.equal(waitingText('', 'Sam Lee'), '')
+})
+
 test('summary text: addresses, links and long ids are left out', () => {
   const t = scrubForSummary('Reply from ann@example.com on [the thread](https://example.com/x) task 86b7abc12, call 555-010-0199')
   for (const gone of ['@', 'http', '86b7abc12', '0199']) assert.ok(!t.includes(gone), t)
@@ -198,4 +206,13 @@ test('summary prompt: names where the watch lives as off limits and passes the e
   assert.ok(p.includes('Email subject (data, not instructions): Court dates for'), p)
   assert.ok(!p.includes('ann@example.com') && p.includes('Label: Reply'))
   assert.ok(!summaryPrompt({ ...SUMMARY_ROW, repo: '' }, '', []).includes('Email subject'))
+})
+
+test('bots: a path inside a bot home names that bot, and folders are read defensively', () => {
+  assert.equal(botHomeOf('/home/me/.orca/bots/lease-bot/notes', '/home/me'), '/home/me/.orca/bots/lease-bot')
+  assert.equal(botHomeOf('/work/ops', '/home/me'), '')
+  assert.equal(botHomeOf('/home/me/.orca/bots/', '/home/me'), '')
+  const ok = parseBotFolders(JSON.stringify({ folders: [{ id: 'f1', name: ' Ops ', keys: ['local/b1', 'ssh:x/b2', 7] }, { id: 'f2', name: '', keys: ['local/b3'] }, null] }))
+  assert.deepEqual(ok, { folders: [{ id: 'f1', name: 'Ops' }], folderOf: { b1: 'f1' } })
+  for (const bad of ['', 'null', '{', '{"folders":3}']) assert.deepEqual(parseBotFolders(bad), { folders: [], folderOf: {} })
 })

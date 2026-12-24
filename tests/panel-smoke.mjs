@@ -1,7 +1,7 @@
 // Renders the real panel HTML/CSS/JS against a mock Orca host in headless Chrome and
 // drives the list + settings interactions end to end. No network or real plugin data.
 //
-// Run: node tests/panel-smoke.mjs
+// Run: node tests/panel-smoke.mjs            (SCENARIO=list runs one part)
 // Needs Google Chrome (or set CHROME_BIN).
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
@@ -25,6 +25,7 @@ if (!chrome) {
 const mockOrca = String.raw`
 window.__requests = []
 window.__storageSets = []
+window.__stored = []
 const __mem = {}
 const now = Math.floor(Date.now() / 1000)
 const row = (id, o) => ({
@@ -35,11 +36,12 @@ const row = (id, o) => ({
 })
 const rows = [
   row('a1', { summary: { title: 'Orca: Descriptive agent tab titles', waiting: 'Reviewing whether the tab title change is ready to ship', onFire: [], changed: '' } }),
-  row('a2', { label: 'Request: OpenCode effort levels', summary: null, summaryError: 'antigravity:gemini-4-hydrogen: flags provided but not defined: -m <b id="injected">x</b> ' + 'Z'.repeat(160) }),
+  row('a2', { waitingText: 'Pat answers your question about the unit 27 plan.', label: 'Request: OpenCode effort levels', summary: null, summaryError: 'antigravity:gemini-4-hydrogen: flags provided but not defined: -m <b id="injected">x</b> ' + 'Z'.repeat(160) }),
   row('a3', { summary: { title: 'Orca: Usage-aware worker picker', waiting: '', onFire: [], changed: '' }, expires: null }),
   row('b1', { bucket: 'changed', needs: 'Approve the draft reply', alert: 'always', alertOwn: true, status: 'delivered', source: 'clickup', repo: 'studio', expires: null, fired: now - 300, summary: { title: 'ClickUp: Checklist reset on reopen', waiting: '', onFire: [], changed: 'Checklist now resets when a task moves back to To do.' }, sessionIds: ['other-session-1234'] }),
   row('c1', { bucket: 'ended', status: 'expired', source: 'sheets', repo: 'web-app', expires: now - 3600, closed: now - 1800, fired: null, summary: null, sessionIds: [] }),
 ]
+window.__rows = rows
 const settings = () => ({
   summarizer: 'claude-sonnet',
   summarizerCommand: '',
@@ -87,7 +89,8 @@ const settings = () => ({
 window.orca = {
   storage: {
     get: async k => __mem[k] ?? null,
-    set: async (k, v) => { __mem[k] = v; window.__storageSets.push({ key: k, value: v }) },
+    set: async (k, v) => { __mem[k] = v; window.__storageSets.push({ key: k, value: v }); window.__stored.forEach(fn => fn({ key: k })) },
+    onDidChange: fn => { window.__stored.push(fn); return { dispose() {} } },
   },
   plugin: {
     on: (name, fn) => { (window.__on ||= {})[name] = fn },
@@ -305,15 +308,93 @@ const driver = String.raw`
       const times = () => (document.querySelector('.repo-group, .watch-list')?.innerText.match(/feature-request-bot/gi) || []).length
       ok('Session heading: the rows under it do not repeat its name', times() === 1, 'shown ' + times())
       const setGroup = async on => {
-        if (!document.getElementById('filter-group-repo')) { document.querySelector('[data-action="toggle-filters"]').click(); await wait(30) }
-        const g = document.getElementById('filter-group-repo')
-        g.checked = on
+        if (!document.getElementById('filter-group')) { document.querySelector('[data-action="toggle-filters"]').click(); await wait(30) }
+        const g = document.getElementById('filter-group')
+        g.value = on
         g.dispatchEvent(new Event('change', { bubbles: true }))
         await wait(30)
       }
-      await setGroup(true)
+      await setGroup('repo')
       ok('Grouped by repo: one heading, no second heading, all rows kept', times() === 1 && !document.querySelector('.session-group-header') && document.querySelectorAll('.watch-row').length === 3, 'shown ' + times())
-      await setGroup(false)
+      ok('One heading has nothing to fold all at once', !document.querySelector('[data-fold-all]'))
+      const fold = document.querySelector('.repo-group-heading')
+      fold.click()
+      await wait(30)
+      ok('A bot or repo heading folds its rows', !document.querySelector('.watch-row') && __mem.folded.length === 1)
+      __mem.folded = []
+      window.__stored.forEach(fn => fn({ key: 'folded' }))
+      await wait(30)
+      ok('A heading opened in another window opens here', document.querySelectorAll('.watch-row').length === 3)
+
+      // Bots by folder, then workspaces.
+      const data = window.__rows
+      data[0].bot = 'bot-1'; data[0].botFolder = 'f-ops'; data[0].repo = 'Lease Bot'
+      data[1].bot = 'bot-2'; data[1].repo = 'Loose Bot'
+      window.__on['watches.changed']({ rows: data, repos: [], botFolders: [{ id: 'f-ops', name: 'Ops' }, { id: 'f-empty', name: 'Empty' }], iconOverrides: {}, enabledTools: [], readAt: 2, error: '' })
+      await setGroup('folders')
+      const areas = () => [...document.querySelectorAll('.area-heading .fold-label')].map(x => x.textContent).join(',')
+      ok('Bots are listed by folder, apart from workspaces', areas() === 'Ops,Other bots,Workspaces', areas())
+      const everyBtn = () => document.querySelector('[data-fold-all]')
+      everyBtn().click()
+      await wait(30)
+      ok('Fold all leaves the folders and the names, no rows', !document.querySelector('.watch-row') && document.querySelectorAll('.repo-group-heading').length === 3 && areas() === 'Ops,Other bots,Workspaces')
+      everyBtn().click()
+      await wait(30)
+      ok('The same button opens them again', document.querySelectorAll('.watch-row').length === 3 && __mem.folded.length === 0)
+
+      // One bot, two conversations: one heading, whichever way the list is grouped.
+      const two = data.map((r, i) => ({ ...r, bot: 'bot-1', botFolder: 'f-ops', repo: 'Lease Bot', workspaceName: 'Lease Bot', sessionIds: [i < 2 ? 'chat-one' : 'chat-two'] }))
+      const four = [...two, { ...two[2], id: 'a4' }]
+      const send = rows => window.__on['watches.changed']({ rows, repos: [], botFolders: [{ id: 'f-ops', name: 'Ops' }, { id: 'f-empty', name: 'Empty' }], iconOverrides: {}, enabledTools: [], readAt: 2, error: '' })
+      send(four)
+      await wait(30)
+      const once = () => document.querySelectorAll('.repo-group-heading, .session-group-header').length === 1 && document.querySelectorAll('.watch-row').length === 4 && !/Same session/.test(document.body.textContent)
+      const inFolders = once()
+      await setGroup('none')
+      ok('A bot with two conversations is one group', inFolders && once())
+      await setGroup('folders')
+      send(data)
+      await wait(30)
+
+      // Pins.
+      const order = () => [...document.querySelectorAll('.pinned-list [data-open-id]')].map(x => x.getAttribute('data-open-id')).join(',')
+      const pin = async id => { document.querySelector('[data-pin="' + id + '"]').click(); await wait(30) }
+      await pin('a3'); await pin('a1'); await pin('a2')
+      ok('Pinned watches come first, in the order pinned', order() === 'a3,a1,a2' && document.querySelectorAll('.watch-row').length === 3 && areas() === 'Pinned', order() + ' ' + areas())
+      const box = id => document.querySelector('[data-pin-item="' + id + '"]').getBoundingClientRect()
+      const drag = async (id, y) => {
+        const el = document.querySelector('[data-pin-item="' + id + '"] .watch-row')
+        const r = el.getBoundingClientRect(), x = r.left + 60, from = r.top + r.height / 2
+        const fire = (type, at) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, clientX: x, clientY: at }))
+        fire('pointerdown', from); fire('pointermove', from + (y > from ? 10 : -10)); fire('pointermove', y)
+        window.__on['watches.changed']({ rows: data, repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 3, error: '' })
+        const kept = document.body.contains(el)
+        fire('pointerup', y); el.click()
+        await wait(40)
+        return kept
+      }
+      const kept = await drag('a2', box('a3').top + 2)
+      ok('Dragging a pinned watch up reorders it and does not open it', order() === 'a2,a3,a1' && !!document.getElementById('search-input'), order())
+      ok('A refresh in the middle of a drag waits', kept)
+      await drag('a2', box('a1').bottom + 40)
+      ok('Dragging to the end works', order() === 'a3,a1,a2' && __mem.pinned.join() === 'a3,a1,a2', order())
+      const mid = id => { const r = box(id); return r.top + r.height / 2 }
+      await drag('a1', mid('a3'))
+      const up = order()
+      await drag('a1', mid('a3'))
+      ok('Dropped on a row, a watch takes its place, up or down', up === 'a1,a3,a2' && order() === 'a3,a1,a2', up + ' then ' + order())
+      const grip = document.querySelector('[data-grip="a1"]')
+      grip.focus()
+      grip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+      await wait(30)
+      ok('The arrow keys reorder too and keep focus', order() === 'a1,a3,a2' && document.activeElement?.getAttribute('data-grip') === 'a1', order())
+      __mem.pinned = ['a2', 'a1']
+      window.__stored.forEach(fn => fn({ key: 'pinned' }))
+      await wait(30)
+      ok('Pins changed in another window show here', order() === 'a2,a1', order())
+      await pin('a2'); await pin('a1')
+      ok('Unpinning puts a watch back under its heading', !document.querySelector('.pinned-list') && document.querySelectorAll('.watch-row').length === 3)
+      await setGroup('none')
 
       // Arrow key moves both tab and focus.
       const waitingTab = document.getElementById('watch-tab-waiting')
@@ -333,6 +414,8 @@ const driver = String.raw`
       // A watch whose summary model failed says why (escaped, wrapped); one still waiting for its first summary keeps the old wording.
       document.querySelector('[data-open-id="a2"]').click()
       await wait(150)
+      ok('The watch says what it waits for in the words of its card', document.querySelector('.waiting-text')?.textContent === 'Pat answers your question about the unit 27 plan.')
+      ok('Other watches of the same conversation are not listed', !/Also in this session/.test(document.body.textContent) && !document.querySelector('[data-open-id]'))
       const failed = document.querySelector('.summary-note[data-summary-state="failed"]')
       ok('Failed summary names the reason and where to fix it', !!failed && /flags provided but not defined/.test(failed.textContent) && /Settings → Models/.test(failed.textContent), failed && failed.textContent.slice(0, 120))
       ok('The reason is escaped text, not markup', !!failed && !failed.querySelector('#injected') && failed.innerHTML.includes('&lt;b'))
@@ -459,12 +542,17 @@ try {
 
   let failed = 0
   let total = 0
-  for (const scenario of ['settings', 'list', 'detail', 'dropdown']) {
+  for (const scenario of (process.env.SCENARIO || 'settings,list,detail,dropdown').split(',')) {
     const url = `file://${join(dir, 'index.html')}#${scenario}`
-    const dom = execFileSync(chrome, [
+    const render = () => execFileSync(chrome, [
       '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=500,1200',
       '--virtual-time-budget=20000', '--dump-dom', url,
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 })
+    // Chrome itself sometimes fails to start on a busy computer. That says nothing about the panel, so it gets another go.
+    let dom = ''
+    for (let left = 3; !dom; left--) {
+      try { dom = render() } catch (err) { if (left <= 1) throw err }
+    }
     const m = dom.match(/<pre id="smoke-result">([\s\S]*?)<\/pre>/)
     if (!m) throw new Error(`panel-smoke (${scenario}): no result block rendered`)
     const results = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'))

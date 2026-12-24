@@ -1246,13 +1246,6 @@ details.drawer[open] summary {
   padding: 4px 2px 1px 2px;
 }
 
-.sibling-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  align-items: center;
-}
-
 /* Expandable tool detail drawer */
 .tool-expand-btn {
   background: transparent;
@@ -1748,22 +1741,6 @@ summary:focus-visible,
   border-color: var(--w-fg);
   box-shadow: 0 0 0 1px var(--w-fg);
 }
-.sibling-links {
-  min-width: 0;
-  max-width: 100%;
-}
-.sibling-links .btn {
-  max-width: 100%;
-  min-width: 0;
-  flex-shrink: 1;
-}
-.sibling-title {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 @media (max-width: 460px) {
   .tool-children {
     padding-left: 10px;
@@ -1995,4 +1972,147 @@ details.drawer summary > span.row {
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: normal !important;
+}
+
+/* Pins, foldable headings, and bots kept apart from workspaces */
+.watch-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.watch-item > .watch-row {
+  flex: 1;
+  min-width: 0;
+}
+.pin-btn {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  transform: translateY(-50%);
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--w-muted);
+  opacity: 0;
+  cursor: pointer;
+}
+/* The pin takes the arrow's place while the pointer or the keyboard is on the row, and stays on a pinned one. */
+.watch-item:hover .pin-btn,
+.watch-item:focus-within .pin-btn,
+.is-pinned .pin-btn {
+  opacity: 1;
+}
+.watch-item:hover .watch-row-chevron,
+.watch-item:focus-within .watch-row-chevron,
+.is-pinned .watch-row-chevron {
+  visibility: hidden;
+}
+.pin-btn:hover {
+  background: var(--w-surface-hover);
+  color: var(--w-fg);
+}
+.is-pinned .pin-btn {
+  color: var(--w-fg);
+}
+.pin-btn:focus-visible,
+.pin-grip:focus-visible,
+.fold-heading:focus-visible {
+  outline: 2px solid var(--w-accent);
+  outline-offset: -2px;
+}
+.pin-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 28px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--w-muted);
+  cursor: grab;
+  touch-action: none;
+}
+.pinned-item {
+  user-select: none;
+}
+.pinned-item.dragging {
+  z-index: 2;
+  border-radius: var(--w-radius);
+  background: var(--w-surface-hover);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.3);
+}
+.pinned-item.dragging,
+.pinned-item.dragging * {
+  cursor: grabbing;
+}
+.drop-before::before,
+.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--w-fg);
+}
+.drop-before::before { top: -2px; }
+.drop-after::after { bottom: -2px; }
+
+.fold-heading {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 3px 0 3px 2px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--w-muted);
+  cursor: pointer;
+}
+.fold-heading:hover {
+  color: var(--w-fg);
+}
+.fold-heading .fold-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fold-heading.repo-group-heading {
+  font-size: 12px;
+  font-weight: 600;
+}
+.fold-heading.area-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--w-fg);
+}
+.area-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.area-group + .area-group {
+  padding-top: 8px;
+  border-top: 1px solid var(--w-border);
+}
+.area-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 8px;
+}
+
+.waiting-text {
+  overflow-wrap: anywhere;
 }

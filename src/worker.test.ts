@@ -1298,3 +1298,29 @@ test('the list kept after a summary is written holds nothing Orca cannot pass on
   assert.ok(calls.includes('summary'))
   assert.deepEqual(holes, [])
 })
+
+test('bots: a watch started in a bot home carries its bot and sidebar folder; without the saved folders it carries the bot alone', async () => {
+  const home = '/home/test/.orca/bots/lease-bot'
+  for (const saved of [true, false]) {
+    fakeMachine({ [`${home}/bot.json`]: JSON.stringify({ id: 'bot-1' }) })
+    const queries: string[][] = []
+    main.useDeps({
+      home: '/home/test', tmp: '/tmp/test',
+      run: async argv => {
+        if (argv[0] === '/usr/bin/sqlite3') { queries.push(argv); return { code: 0, stdout: JSON.stringify({ folders: [{ id: 'f1', name: 'Ops', keys: ['local/bot-1'] }] }), stderr: '' } }
+        return { code: 0, stdout: argv[2] === 'list' ? JSON.stringify([{ ...FIXTURE_ROWS[0], cwd: home }, FIXTURE_ROWS[1]]) : '', stderr: '' }
+      },
+      readText: async p => (p === `${home}/bot.json` ? JSON.stringify({ id: 'bot-1' }) : null),
+      writeText: async () => undefined, remove: async () => undefined, append: async () => undefined,
+      watchDir: () => () => undefined, listDir: () => [],
+      exists: p => saved && p.endsWith('/profiles/local-default/profile-state.db'),
+    })
+    const w = await mountWorker(main, { host: host() })
+    const b = await w.request('watches.list', { fresh: true })
+    assert.deepEqual(b.rows.map(r => [r.bot, r.botFolder]), [['bot-1', saved ? 'f1' : ''], ['', '']])
+    assert.deepEqual(b.botFolders, saved ? [{ id: 'f1', name: 'Ops' }] : [])
+    // Read-only, and only the folders field.
+    assert.ok(queries.every(q => q[1] === '-readonly' && /botSidebarFolders/.test(q.at(-1)!)))
+    await w.deactivate()
+  }
+})

@@ -3,16 +3,16 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.10.1-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.10.1)
+[![Version](https://img.shields.io/badge/version-0.11.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.11.0)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
 <p align="center">
-  <img src="docs/watches-list.png" width="32%" alt="Watches list grouped by repo, with short titles, summaries, and two watches from the same session" />
+  <img src="docs/watches-list.png" width="32%" alt="Watches list with pinned watches on top, then bots by folder, then workspaces" />
   <img src="docs/watches-detail.png" width="32%" alt="Watch detail with session controls, how the watch tells you, and its card" />
   <img src="docs/watches-alerts.png" width="32%" alt="Alerts settings with the usual alert level and the notification channels" />
 </p>
-<p align="center"><sub>List · detail · alerts — Watches 0.10.1 with example data.</sub></p>
+<p align="center"><sub>List · detail · alerts — Watches 0.11.0 with example data.</sub></p>
 
 **Contents:** [Why Watches](#why-watches) · [Requirements](#requirements) · [Install](#install) · [Quick start](#quick-start) · [Watchable sources](#watchable-sources) · [Settings](#settings) · [Features](#features) · [How it works](#how-it-works) · [Privacy & security](#privacy--security) · [Troubleshooting](#troubleshooting) · [Develop](#develop) · [Known limitations](#known-limitations) · [License](#license)
 
@@ -20,7 +20,7 @@
 
 - **No token burn while waiting.** A bundled Python watcher checks your sources every five minutes on this Mac; your agent only runs when something actually changes or a write-up is needed.
 - **Works with the agents you already use.** Any agent in Orca can create a watch and get woken when it fires. No agent-specific glue.
-- **One place to see what is pending.** Waiting, Changed, and Ended watches live in the sidebar and status bar, grouped by repo or by agent session.
+- **One place to see what is pending.** Waiting, Changed, and Ended watches live in the sidebar and status bar. Pin the ones you care about most, and group the rest by bot folder, repo, or workspace.
 - **Your credentials stay yours.** API keys live in macOS Keychain. GitHub uses your existing `gh` login. Google reuses sign-ins already saved on this Mac.
 
 ## Requirements
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.10.1
+   https://github.com/j-nack/orca-watches#v0.11.0
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -127,14 +127,17 @@ Settings has five tabs. Changes auto-save; the sticky bar shows **Saving…**, *
   <img src="docs/watches-settings.png" width="45%" alt="Sources settings showing built-in sources and connectors found in Orca" />
 </p>
 
-List rows are customizable too: use the sliders button beside **Search watches** to choose **Comfortable** or **Compact** density, title lines, which metadata fields appear, and whether watches from the same agent session are grouped. Same-session groups have a collapsible header with a count badge. A repo or bot name is shown once, as the heading, and not repeated on the rows under it.
+List rows are customizable too: use the sliders button beside **Search watches** to choose **Comfortable** or **Compact** density, title lines, which metadata fields appear, and whether watches from the same bot or workspace are kept together. Each group has one heading that folds, with a count, however many conversations started its watches. A repo or bot name is shown once, as the heading, and not repeated on the rows under it.
 
 Watches uses Orca's compact, monochrome visual language: neutral icon tiles, grayscale checkboxes, quiet borders, and no status colors. State is carried by wording and glyphs instead — `checked`, `changed`, `gave up`, `stopped`, and a warning triangle when a watch cannot read its tool — so it stays readable in light and dark themes without competing with Orca's own accents. The status bar item stays neutral too.
 
 ## Features
 
-- **Glanceable list with smart grouping.** Compact monochrome rows that match Orca's chrome: wrapped titles, short summaries, selected metadata, search, filters, sort, repo grouping, and linked-session grouping.
-- **Short summaries with primary + backup models.** Each watch gets a short title that says who or what it waits on and the topic (for email, taken from the subject line), a “waiting for” line, what changed, and “when it fires” bullets. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode. With a llama.cpp model server, a model that wasn’t already in memory is unloaded again as soon as the summaries are written.
+- **Glanceable list with smart grouping.** Compact monochrome rows that match Orca's chrome: wrapped titles, short summaries, selected metadata, search, filters, sort, and one folding group per bot or workspace.
+- **Pinned watches.** Pin as many as you like with the pin on a row or in its detail view. They stay on top in your own order, outside the sort and grouping; drag them (or use the arrow keys on the handle) to reorder.
+- **Bots apart from workspaces.** Under **Sort and filter → Group**, choose **Bots by folder, then workspaces** to see your bots under the same folders as in Orca's sidebar, then bots in no folder, then workspaces. Every heading folds, and **Fold all** beside the search box leaves only the names and counts.
+- **The same in every window.** Pins, folded headings, sort, grouping, hidden watches and list display follow you between Orca windows as you change them. The tab, search, filters and open watch stay with each window.
+- **Short summaries with primary + backup models.** Each watch gets a short title that says who or what it waits on and the topic (for email, taken from the subject line), a one-line “waiting for”, what changed, and “when it fires” bullets. The watch's own page shows “Waiting for” in the full words of its card. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode. With a llama.cpp model server, a model that wasn’t already in memory is unloaded again as soon as the summaries are written.
 - **Rename and teach.** Give a watch your own title with the pencil; recent renames guide future summary titles.
 - **Guided card editing.** Edit watch cards in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`.
 - **Told only when it matters.** By default a watch stays silent while a chat handles the change, and tells you when no chat could take it, when the chat needs you, or when it stops without saying. Set your usual level in **Settings → Alerts** (only when needed, every time, message but never phone, or nothing); an agent can suggest a different one for a single watch, and you can change it on that watch. This works the same for every agent: the watcher sends the notice, not the agent.
@@ -143,7 +146,7 @@ Watches uses Orca's compact, monochrome visual language: neutral icon tiles, gra
 - **Restart and downtime notes.** The watcher records when it last ran. When a sweep runs after a long silence (a restart, a shutdown, a long sleep), every watch that fires on that catch-up says so: "this Mac was not checking watches from … to … (41 hours); it restarted at …", in the write-up and the notice. Changes made while nobody was checking are still found, because each watch compares against its saved baseline.
 - **Customizable status bar.** Choose Full, Compact, Count, or Hidden display. Unread `· N new` counts clear when you open **Changed**.
 - **Abbreviations.** Keep long terms short everywhere in titles and summaries with a searchable editor and CSV import/export.
-- **Portable choices.** Ticks, hidden sources, icons, renames, list display settings, preferences, and added connectors are backed up to `panel-settings.json` in the watch folder so a reinstall starts where you left off.
+- **Portable choices.** Ticks, hidden sources, icons, renames, pins, sort, grouping, list display settings, preferences, and added connectors are backed up to `panel-settings.json` in the watch folder so a reinstall starts where you left off.
 
 ## How it works
 
@@ -170,6 +173,7 @@ Direct API pollers spend zero AI tokens while checking; models are involved only
 - **Keys stay in macOS Keychain.** Saved under `orca-watches` (with a legacy `vaulta-watch` fallback while older installs exist). They are never written to config, logs, or watch snapshots and are never sent to agents.
 - **Reuse existing sign-ins without copying them.** GitHub uses the active `gh` CLI login; Google sign-ins are read from the local credentials already saved on this Mac. Watches only offers the Google services the sign-in was granted.
 - **Watch data stays local.** Records, cards, logs, and the settings backup live in `~/.watch` (or legacy `~/.claude/watch`). Watch baselines are never sent to the panel.
+- **Bot folders are read from Orca's own saved state.** Orca has no plugin call for them yet, so Watches reads that single field from Orca's local state file, read-only, and only when one of your watches belongs to a bot. Without it, bots are listed without folders.
 - **Requested Orca access.** The manifest asks for `storage:own`, `settings:own`, workspace read/write, agent read/launch, and history read. In practice this lets Watches store its own data, list and open workspaces, focus the session that owns a watch, resume/launch agents for session actions and guided setup, and match watches to past session metadata — not read conversation contents.
 
 ## Troubleshooting

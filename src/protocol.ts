@@ -109,6 +109,8 @@ export interface WatchRow {
   source: string
   what: string
   waitingFor: string
+  /** The same, tidied for reading: said to the person, without ids and link addresses. */
+  waitingText: string
   nextStep: string
   onFire: string
   started: number | null
@@ -125,6 +127,10 @@ export interface WatchRow {
   workspaceName: string
   /** The repo or project the watch was started in, for the repo filter. */
   repo: string
+  /** The Orca bot the watch belongs to (its id); '' for a workspace. */
+  bot: string
+  /** The sidebar folder that bot is in (a BotFolder id); '' when it is in none. */
+  botFolder: string
   /** The person's own name for the watch; '' when they have not renamed it. */
   name: string
   /** A short, model-written version for glancing; null until one is made. */
@@ -146,10 +152,18 @@ export interface WatchRow {
   needs: string
 }
 
+/** A folder of bots in Orca's sidebar. */
+export interface BotFolder {
+  id: string
+  name: string
+}
+
 export interface Board {
   rows: WatchRow[]
   /** Every repo that has or had a watch, for the filter. */
   repos: string[]
+  /** The person's bot folders, in sidebar order. */
+  botFolders: BotFolder[]
   /** Custom icon overrides (tool key -> icon id from public icon pool). */
   iconOverrides: Record<string, string>
   /** Enabled tool ids for watching (empty means no filter configured yet -> all allowed). */

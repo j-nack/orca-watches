@@ -36,6 +36,11 @@
     { value: 'checked', label: 'Checked longest ago' },
     { value: 'name', label: 'Name' },
   ]
+  const GROUPS = [
+    { value: 'none', label: 'No groups' },
+    { value: 'repo', label: 'By bot or repo' },
+    { value: 'folders', label: 'Bots by folder, then workspaces' },
+  ]
 
   const PRIMARY_MODELS = [
     { value: 'haiku', label: 'Claude Haiku (default)' },
@@ -110,9 +115,11 @@
     showFilters: false,
     showDisplayMenu: false,
     listDisplay: normalizeListDisplay(null),
-    collapsedGroups: {},
+    folded: [], // headings and sessions the person closed
+    pinned: [], // watch ids, in the person's own order
     showHidden: false,
-    groupByRepo: false,
+    groupBy: 'none', // 'none' | 'repo' | 'folders'
+    drag: null,
     hidden: [],
     selectedId: '',
     detail: { id: '', card: '', pickup: '', loading: false },
@@ -394,8 +401,93 @@
 
   function saveListDisplay(next) {
     state.listDisplay = normalizeListDisplay(next)
-    if (window.orca && window.orca.storage) void window.orca.storage.set('listDisplay', state.listDisplay).catch(() => undefined)
+    void saveView('listDisplay')
     render()
+  }
+
+  // --------------------------------------------------------------------------- the list's look, shared by every window
+  // Orca can show this panel in several windows at once. How the list looks is stored, and each window follows what the
+  // others store. The tab, the search and filters, and the open watch stay with their own window.
+
+  const ids = (v, max) => (Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x))].slice(-max) : [])
+  const SHARED_VIEW = {
+    hidden: v => ids(v, 5000),
+    pinned: v => ids(v, 500),
+    folded: v => ids(v, 500),
+    listDisplay: v => normalizeListDisplay(v),
+    sort: v => (SORTS.some(s => s.value === v) ? v : 'recent'),
+    groupBy: v => (GROUPS.some(g => g.value === v) ? v : 'none'),
+  }
+  const saving = {}
+
+  async function saveView(key) {
+    if (!window.orca || !window.orca.storage) return
+    saving[key] = (saving[key] || 0) + 1
+    try { await window.orca.storage.set(key, state[key]) } catch { /* the read below shows what is really stored */ }
+    saving[key]--
+    // Another window may have written in between; every window ends on the last write.
+    if (!saving[key]) void loadView(key)
+  }
+
+  /** Read one stored choice; true when it changed what this window shows. */
+  async function readView(key) {
+    let v = await window.orca.storage.get(key).catch(() => undefined)
+    if (v === undefined) return false
+    // Before 0.11 grouping was a yes/no choice.
+    if (key === 'groupBy' && v === null) v = (await window.orca.storage.get('groupByRepo').catch(() => false)) === true ? 'folders' : 'none'
+    if (saving[key]) return false
+    const next = SHARED_VIEW[key](v)
+    if (JSON.stringify(next) === JSON.stringify(state[key])) return false
+    state[key] = next
+    return true
+  }
+
+  async function loadView(key) {
+    if (await readView(key)) renderInBackground()
+  }
+
+  function toggleFoldAll(keys) {
+    const others = state.folded.filter(k => !keys.includes(k))
+    state.folded = keys.every(k => state.folded.includes(k)) ? others : [...others, ...keys]
+    void saveView('folded')
+    render()
+  }
+
+  function toggleFold(key) {
+    state.folded = state.folded.includes(key) ? state.folded.filter(k => k !== key) : [...state.folded, key]
+    void saveView('folded')
+    render()
+  }
+
+  function togglePin(id) {
+    // A watch that left the list for good leaves the pins too.
+    const known = new Set(state.board.rows.map(r => r.id))
+    const kept = state.pinned.filter(x => x !== id && known.has(x))
+    state.note = null
+    state.pinned = state.pinned.includes(id) ? kept : [...kept, id]
+    void saveView('pinned')
+    render()
+  }
+
+  /** Put the pinned watches on screen in this order; pins that are not on screen keep their places. */
+  function orderPins(visible) {
+    const moved = new Set(visible)
+    const queue = [...visible]
+    state.pinned = state.pinned.map(id => (moved.has(id) ? queue.shift() : id))
+    void saveView('pinned')
+    render()
+  }
+
+  const pinsOnScreen = () => [...root.querySelectorAll('.pinned-item')].map(el => el.getAttribute('data-pin-item'))
+
+  function stepPin(id, by) {
+    const order = pinsOnScreen()
+    const from = order.indexOf(id)
+    const to = from + by
+    if (from < 0 || to < 0 || to >= order.length) return
+    order.splice(to, 0, order.splice(from, 1)[0])
+    state.pendingFocusKey = `grip:${id}`
+    orderPins(order)
   }
 
   /** The human sentence under a title: what it waits for, what changed, or how it ended. */
@@ -498,7 +590,7 @@
   let renderPending = false
   function renderInBackground() {
     const el = document.activeElement
-    if (el && el.tagName === 'SELECT' && root.contains(el)) { renderPending = true; return }
+    if (state.drag || (el && el.tagName === 'SELECT' && root.contains(el))) { renderPending = true; return }
     render()
   }
   root.addEventListener('focusout', () => {
@@ -509,6 +601,7 @@
     state.board = {
       rows: [],
       repos: [],
+      botFolders: [],
       iconOverrides: {},
       enabledTools: [],
       readAt: 0,
@@ -712,7 +805,7 @@
     const next = state.hidden.includes(id) ? state.hidden.filter(x => x !== id) : [...state.hidden, id]
     state.hidden = next
     render()
-    await window.orca.storage.set('hidden', next).catch(() => undefined)
+    await saveView('hidden')
   }
 
   const DRAFT_SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarFormat']
@@ -1480,7 +1573,7 @@
         </div>
         <label class="display-check">
           <input type="checkbox" class="tool-checkbox" data-display-session-groups data-focus-key="display-session-groups" ${d.sessionGroups ? 'checked' : ''} />
-          <span>Group watches from the same agent session</span>
+          <span>Keep watches from the same bot or workspace together</span>
         </label>
         ${d.density === 'compact' ? `<div class="muted text-xs">Compact shows one title line plus the selected metadata; the waiting / what-changed line is hidden.</div>` : ''}
         <div class="muted text-xs">Applies to Waiting, Changed, and Ended alike. Saved automatically and included in your settings backup.</div>
@@ -1509,11 +1602,11 @@
     else rows.sort((a, z) => act(z) - act(a))
 
     const sources = [...new Set([...b.rows.map(r => r.source), ...(b.enabledTools || []).filter(t => !t.startsWith('mcp:') && !t.startsWith('custom:') && t !== 'cubby')].filter(Boolean))].sort()
-    const filtersOn = state.source !== '' || state.repo !== '' || state.sort !== 'recent' || state.showHidden || state.groupByRepo
+    const filtersOn = state.source !== '' || state.repo !== '' || state.sort !== 'recent' || state.showHidden || state.groupBy !== 'none'
     const hiddenVisibleCount = state.hidden.filter(id => b.rows.some(r => r.id === id)).length
 
     const display = listDisplay()
-    const renderRowBtn = (r, shownUnder = '') => {
+    const renderRowBtn = (r, shownUnder = '', movable = false) => {
       const d = displayOf(r)
       const broken = r.status === 'open' && r.fails >= 6
       const tone = statusTone(r)
@@ -1521,7 +1614,10 @@
       const substance = rowSubstance(r, d)
       const showSubstance = display.density === 'comfortable' && display.fields.summaryLine && !!substance
       const meta = rowMetaItems(r, state.now, shownUnder)
-      return `<button type="button" class="watch-row density-${display.density} title-lines-${display.titleLines}" data-open-id="${esc(r.id)}" role="listitem">
+      const pinned = state.pinned.includes(r.id)
+      return `<div class="watch-item ${pinned ? 'is-pinned' : ''} ${movable ? 'pinned-item' : ''}" role="listitem" ${movable ? `data-pin-item="${esc(r.id)}"` : ''}>
+      ${movable ? `<button type="button" class="pin-grip" data-grip="${esc(r.id)}" data-focus-key="grip:${esc(r.id)}" title="Drag to reorder" aria-label="Reorder ${esc(d.title)}: press the up or down arrow">${uiIcon('grip', 14)}</button>` : ''}
+      <button type="button" class="watch-row density-${display.density} title-lines-${display.titleLines}" data-open-id="${esc(r.id)}">
         <span class="watch-icon-badge ${toneIconClass(tone)}">${iconHtml}</span>
         <span class="watch-row-text">
           <span class="watch-row-title" title="${esc(d.title)}">${esc(d.title)}</span>
@@ -1529,79 +1625,118 @@
           ${meta.length ? `<span class="watch-row-meta">${meta.map(m => `<span class="watch-meta-chip">${esc(m)}</span>`).join('')}</span>` : ''}
         </span>
         <span class="muted watch-row-chevron">${uiIcon('chevron-right', 14)}</span>
-      </button>`
+      </button>
+      <button type="button" class="pin-btn" data-pin="${esc(r.id)}" data-focus-key="pin:${esc(r.id)}" aria-pressed="${pinned}" title="${pinned ? 'Unpin' : 'Pin to the top'}" aria-label="${pinned ? 'Unpin' : 'Pin to the top'}: ${esc(d.title)}">${uiIcon('pin', 14)}</button>
+      </div>`
     }
 
-    // Group watches linked to the same agent session behind a real header; each group can collapse.
-    const sessionKeyOf = r => (Array.isArray(r.sessionIds) && r.sessionIds.length ? r.sessionIds[0] : '')
+    // Watches of one bot, repo or workspace sit behind one heading that folds, however many conversations started them.
+    // A search looks inside closed headings too.
+    const isFolded = key => !q && state.folded.includes(key)
+    const foldable = [] // the bot, repo and workspace headings of this list, for "Fold all"
     // `section` is the repo heading the rows already sit under; a name shown there is not repeated below it.
-    const renderSessionBlocks = (list, section = '') => {
-      if (!display.sessionGroups) return list.map(r => renderRowBtn(r, section)).join('')
-      const sessionCounts = new Map()
-      for (const r of list) {
-        const sk = sessionKeyOf(r)
-        if (sk) sessionCounts.set(sk, (sessionCounts.get(sk) || 0) + 1)
+    const renderPlaces = (list, section = '') => {
+      const placeOf = r => {
+        const ws = String(r.workspaceName || '')
+        const name = section ? (ws.startsWith(`${section}/`) ? ws.slice(section.length + 1) : ws) : r.repo || ws
+        return name && name !== section ? name : ''
       }
-      const onlyOne = section && sessionCounts.size === 1 && [...sessionCounts.values()][0] === list.length
-      if (onlyOne) return list.map(r => renderRowBtn(r, section)).join('')
+      const places = new Map()
+      for (const r of list) places.set(placeOf(r), [...(places.get(placeOf(r)) || []), r])
+      if (!display.sessionGroups || (section && places.size === 1)) return list.map(r => renderRowBtn(r, section)).join('')
       const blocks = []
       const emitted = new Set()
       for (const r of list) {
-        const sk = sessionKeyOf(r)
-        if (sk && (sessionCounts.get(sk) || 0) >= 2) {
-          if (emitted.has(sk)) continue
-          emitted.add(sk)
-          const groupRows = list.filter(x => sessionKeyOf(x) === sk)
-          const collapsed = !!state.collapsedGroups[sk]
-          const own = groupRows[0].repo || groupRows[0].workspaceName
-          const label = own && own !== section ? own : 'Same session'
-          blocks.push(`
-            <div class="session-group ${collapsed ? 'collapsed' : ''}" role="group" aria-label="${groupRows.length} watches in ${esc(label)}">
-              <button type="button" class="session-group-header" data-toggle-session-group="${esc(sk)}" aria-expanded="${collapsed ? 'false' : 'true'}" data-focus-key="group:${esc(sk)}">
-                <span class="session-group-label">${uiIcon(collapsed ? 'chevron-right' : 'chevron-down', 12)} <span>${esc(label)}</span></span>
-                <span class="group-count" title="${groupRows.length} watch${groupRows.length === 1 ? '' : 'es'}">${groupRows.length}<span class="sr-only"> watches</span></span>
-              </button>
-              ${collapsed ? '' : `<div class="session-group-rows">
-                ${groupRows.map(x => renderRowBtn(x, section || label)).join('')}
-              </div>`}
-            </div>
-          `)
-        } else {
-          blocks.push(renderRowBtn(r, section))
-        }
+        const place = placeOf(r)
+        const groupRows = places.get(place)
+        if (!place || groupRows.length < 2) { blocks.push(renderRowBtn(r, section)); continue }
+        if (emitted.has(place)) continue
+        emitted.add(place)
+        const foldKey = `place:${section}:${place}`
+        foldable.push(foldKey)
+        const collapsed = isFolded(foldKey)
+        blocks.push(`
+          <div class="session-group ${collapsed ? 'collapsed' : ''}" role="group" aria-label="${groupRows.length} watches in ${esc(place)}">
+            <button type="button" class="session-group-header" data-fold="${esc(foldKey)}" aria-expanded="${collapsed ? 'false' : 'true'}" data-focus-key="group:${esc(foldKey)}">
+              <span class="session-group-label">${uiIcon(collapsed ? 'chevron-right' : 'chevron-down', 12)} <span>${esc(place)}</span></span>
+              <span class="group-count" title="${groupRows.length} watches">${groupRows.length}<span class="sr-only"> watches</span></span>
+            </button>
+            ${collapsed ? '' : `<div class="session-group-rows">
+              ${groupRows.map(x => renderRowBtn(x, section || place)).join('')}
+            </div>`}
+          </div>
+        `)
       }
       return blocks.join('')
     }
 
     let listBodyHtml = ''
     if (rows.length) {
-      if (state.groupByRepo) {
-        const repoOrder = []
-        const byRepo = new Map()
-        for (const r of rows) {
-          const key = r.repo || 'Other'
-          if (!byRepo.has(key)) {
-            byRepo.set(key, [])
-            repoOrder.push(key)
-          }
-          byRepo.get(key).push(r)
-        }
-        listBodyHtml = `<div class="stack">${repoOrder.map(rp => {
-          const groupRows = byRepo.get(rp)
-          return `
-            <div class="repo-group">
-              <div class="repo-group-heading">
-                <span>${esc(rp)}</span>
-                <span class="group-count" title="${groupRows.length} watch${groupRows.length === 1 ? '' : 'es'}">${groupRows.length}<span class="sr-only"> watches</span></span>
-              </div>
-              <div class="watch-list" role="list">${renderSessionBlocks(groupRows, rp)}</div>
-            </div>
-          `
-        }).join('')}</div>`
-      } else {
-        listBodyHtml = `<div class="watch-list" role="list">${renderSessionBlocks(rows)}</div>`
+      const heading = (key, label, count, cls, icon) => {
+        const shut = isFolded(key)
+        return `<button type="button" class="fold-heading ${cls}" data-fold="${esc(key)}" data-focus-key="fold:${esc(key)}" aria-expanded="${!shut}">
+          ${uiIcon(shut ? 'chevron-right' : 'chevron-down', 12)}${icon ? uiIcon(icon, 13) : ''}
+          <span class="fold-label">${esc(label)}</span>
+          <span class="group-count" title="${count} watch${count === 1 ? '' : 'es'}">${count}<span class="sr-only"> watch${count === 1 ? '' : 'es'}</span></span>
+        </button>`
       }
+      const byKey = (list, keyOf) => {
+        const out = new Map()
+        for (const r of list) out.set(keyOf(r), [...(out.get(keyOf(r)) || []), r])
+        return out
+      }
+      const renderRepos = (list, area) => [...byKey(list, r => r.repo || 'Other')].map(([rp, group]) => {
+        const key = `repo:${area}:${rp}`
+        foldable.push(key)
+        return `<div class="repo-group">
+          ${heading(key, rp, group.length, 'repo-group-heading')}
+          ${isFolded(key) ? '' : `<div class="watch-list" role="list">${renderPlaces(group, rp)}</div>`}
+        </div>`
+      }).join('')
+      const flat = list => `<div class="watch-list" role="list">${renderPlaces(list)}</div>`
+
+      // Pinned watches come first, in the person's own order, whatever the sort and grouping below them.
+      const pins = state.pinned.map(id => rows.find(r => r.id === id)).filter(Boolean)
+      const rest = rows.filter(r => !state.pinned.includes(r.id))
+      const parts = []
+      if (pins.length) {
+        parts.push(`<div class="area-group">
+          ${heading('area:pinned', 'Pinned', pins.length, 'area-heading', 'pin')}
+          ${isFolded('area:pinned') ? '' : `<div class="watch-list pinned-list" role="list">${pins.map(r => renderRowBtn(r, '', pins.length > 1)).join('')}</div>`}
+        </div>`)
+      }
+      if (state.groupBy === 'folders') {
+        // Bots by their Orca sidebar folder, then the other bots, then workspaces.
+        const areas = byKey(rest, r => (r.bot ? (b.botFolders.some(f => f.id === r.botFolder) ? `folder:${r.botFolder}` : 'bots') : 'workspaces'))
+        const known = [
+          ...b.botFolders.map(f => [`folder:${f.id}`, f.name, 'folder']),
+          ['bots', b.botFolders.length ? 'Other bots' : 'Bots', 'agent'],
+          ['workspaces', 'Workspaces', 'layers'],
+        ].filter(([key]) => areas.has(key))
+        for (const [key, label, icon] of known) {
+          const list = areas.get(key)
+          const body = renderRepos(list, key)
+          // With only workspaces there is nothing to keep apart.
+          if (known.length === 1 && key === 'workspaces' && !pins.length) { parts.push(body); continue }
+          parts.push(`<div class="area-group">
+            ${heading(`area:${key}`, label, list.length, 'area-heading', icon)}
+            ${isFolded(`area:${key}`) ? '' : `<div class="area-body">${body}</div>`}
+          </div>`)
+        }
+      } else if (rest.length) {
+        if (pins.length) parts.push('<div class="divider"></div>')
+        parts.push(state.groupBy === 'repo' ? renderRepos(rest, 'all') : flat(rest))
+      }
+      listBodyHtml = `<div class="stack">${parts.join('')}</div>`
     }
+
+    // Folds every bot, repo and workspace, so the list is only their names and counts; folders and pins stay as they are.
+    const allFolded = foldable.length > 0 && foldable.every(k => state.folded.includes(k))
+    const foldAllHtml = foldable.length > 1 && !q
+      ? `<button type="button" class="icon-btn" data-fold-all="${esc(JSON.stringify(foldable))}" data-focus-key="fold-all" title="${allFolded ? 'Unfold all' : 'Fold all'}" aria-label="${allFolded ? 'Unfold every bot and workspace' : 'Fold every bot and workspace'}">
+          ${uiIcon(allFolded ? 'unfold' : 'fold', 15)}
+        </button>`
+      : ''
 
     const listHtml = rows.length
       ? listBodyHtml
@@ -1618,6 +1753,7 @@
           <span class="search-icon">${uiIcon('search', 14)}</span>
           <input class="input" type="search" id="search-input" placeholder="Search watches" value="${esc(state.query)}" aria-label="Search watches" />
         </div>
+        ${foldAllHtml}
         <button type="button" class="icon-btn ${state.showDisplayMenu ? 'active' : ''}" data-action="toggle-display-menu" data-focus-key="toggle-display" title="Customize list" aria-label="Customize list" aria-expanded="${state.showDisplayMenu ? 'true' : 'false'}">
           ${uiIcon('sliders', 15)}
         </button>
@@ -1643,9 +1779,15 @@
             </select>
           </div>
           <div>
-            <label class="field-label" for="filter-repo">Repo</label>
+            <label class="field-label" for="filter-group">Group</label>
+            <select class="select" id="filter-group">
+              ${GROUPS.map(g => `<option value="${g.value}" ${state.groupBy === g.value ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="filter-repo">Bot or repo</label>
             <select class="select" id="filter-repo">
-              <option value="">Every repo</option>
+              <option value="">Every bot and repo</option>
               ${b.repos.map(rp => `<option value="${esc(rp)}" ${state.repo === rp ? 'selected' : ''}>${esc(rp)}</option>`).join('')}
             </select>
           </div>
@@ -1656,10 +1798,6 @@
               ${sources.map(src => `<option value="${esc(src)}" ${state.source === src ? 'selected' : ''}>${esc(sourceName(src))}</option>`).join('')}
             </select>
           </div>
-          <label class="row text-xs" style="cursor:pointer;">
-            <input type="checkbox" class="tool-checkbox" id="filter-group-repo" ${state.groupByRepo ? 'checked' : ''} />
-            <span>Group by repo</span>
-          </label>
           <label class="row text-xs" style="cursor:pointer;">
             <input type="checkbox" class="tool-checkbox" id="filter-hidden" ${state.showHidden ? 'checked' : ''} />
             <span>Show hidden (${hiddenVisibleCount})</span>
@@ -1755,23 +1893,13 @@
             ${uiIcon('stop', 15)}
           </button>
         ` : ''}
+        <button type="button" class="icon-btn ${state.pinned.includes(r.id) ? 'active' : ''}" data-pin="${esc(r.id)}" data-focus-key="pin:${esc(r.id)}" aria-pressed="${state.pinned.includes(r.id)}" title="${state.pinned.includes(r.id) ? 'Unpin' : 'Pin to the top of the list'}" aria-label="${state.pinned.includes(r.id) ? 'Unpin' : 'Pin to the top of the list'}">
+          ${uiIcon('pin', 15)}
+        </button>
         <button type="button" class="icon-btn" data-action="toggle-hide" title="${isHidden ? 'Show in list again' : 'Hide from list and status bar'}" aria-label="${isHidden ? 'Unhide' : 'Hide'}">
           ${uiIcon(isHidden ? 'eye' : 'eye-off', 15)}
         </button>
       </div>
-
-      ${(() => {
-        const sk = Array.isArray(r.sessionIds) && r.sessionIds.length ? r.sessionIds[0] : ''
-        if (!sk) return ''
-        const siblings = state.board.rows.filter(x => x.id !== r.id && Array.isArray(x.sessionIds) && x.sessionIds[0] === sk)
-        if (!siblings.length) return ''
-        return `
-          <div class="sibling-links text-xs">
-            <span class="muted">${uiIcon('agent', 12)} Also in this session:</span>
-            ${siblings.map(x => `<button type="button" class="btn btn-sm btn-ghost" style="height:22px;padding:0 7px;border:1px solid var(--w-border);max-width:100%;" data-open-id="${esc(x.id)}" title="${esc(displayOf(x).title)}"><span class="sibling-title">${esc(displayOf(x).title)}</span></button>`).join('')}
-          </div>
-        `
-      })()}
 
       ${state.switchOpen ? `
         <div class="card-box stack">
@@ -1867,7 +1995,7 @@
 
       ${r.needs ? `<div class="callout warning"><div class="callout-title">Needs you</div><div>${esc(r.needs)}</div></div>` : ''}
       ${s.changed ? `<div><div class="section-heading">What changed</div><div>${esc(s.changed)}</div></div>` : ''}
-      ${s.waiting ? `<div><div class="section-heading">Waiting for</div><div>${esc(s.waiting)}</div></div>` : ''}
+      ${r.waitingText || s.waiting ? `<div><div class="section-heading">Waiting for</div><div class="waiting-text">${esc(r.waitingText || s.waiting)}</div></div>` : ''}
       ${s.onFire && s.onFire.length ? `
         <div>
           <div class="section-heading">When it fires</div>
@@ -2803,7 +2931,61 @@
     if (drawer) state.openDrawers[drawer.getAttribute('data-drawer')] = drawer.open
   }, true)
 
+  // Drag a pinned watch to a new place. Pointer events rather than HTML drag, which would also drop text into other panes.
+  root.addEventListener('pointerdown', e => {
+    const item = e.button === 0 && e.target.closest ? e.target.closest('.pinned-item') : null
+    if (!item || e.target.closest('[data-pin]')) return
+    state.drag = { id: item.getAttribute('data-pin-item'), item, pointer: e.pointerId, y: e.clientY, moving: false, to: -1 }
+  })
+  function endDrag() {
+    const d = state.drag
+    state.drag = null
+    if (d) {
+      d.item.classList.remove('dragging')
+      d.item.style.transform = ''
+      root.querySelectorAll('.drop-before, .drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'))
+    }
+    if (renderPending) setTimeout(() => { if (renderPending) renderInBackground() }, 0)
+    return d
+  }
+  window.addEventListener('pointermove', e => {
+    const d = state.drag
+    if (!d || e.pointerId !== d.pointer) return
+    const dy = e.clientY - d.y
+    if (!d.moving) {
+      if (Math.abs(dy) < 5) return
+      d.moving = true
+      d.item.classList.add('dragging')
+      try { d.item.setPointerCapture(d.pointer) } catch { /* the pointer is already gone */ }
+    }
+    d.item.style.transform = `translateY(${dy}px)`
+    const all = [...root.querySelectorAll('.pinned-item')]
+    const from = all.indexOf(d.item)
+    const others = all.filter(el => el !== d.item)
+    // Dropped on a row, the watch takes that row's place, whichever way it came.
+    const below = others.findIndex((el, i) => { const r = el.getBoundingClientRect(); return e.clientY < r.top + r.height * (i < from ? 0.75 : 0.25) })
+    d.to = below < 0 ? others.length : below
+    others.forEach((el, i) => {
+      el.classList.toggle('drop-before', i === d.to)
+      el.classList.toggle('drop-after', i === d.to - 1 && d.to === others.length)
+    })
+  })
+  let dragged = false
+  window.addEventListener('pointerup', e => {
+    if (!state.drag || e.pointerId !== state.drag.pointer) return
+    const d = endDrag()
+    if (!d.moving) return
+    // The click that ends a drag must not open the watch.
+    dragged = true
+    setTimeout(() => { dragged = false }, 0)
+    const order = pinsOnScreen().filter(id => id !== d.id)
+    order.splice(d.to, 0, d.id)
+    orderPins(order)
+  })
+  window.addEventListener('pointercancel', endDrag)
+
   root.addEventListener('click', e => {
+    if (dragged) return
     if (e.target && e.target.classList && e.target.classList.contains('icon-picker-backdrop')) {
       closeIconPicker()
       return
@@ -2818,12 +3000,19 @@
     const target = e.target.closest('button')
     if (!target) return
 
-    const groupKey = target.getAttribute('data-toggle-session-group')
-    if (groupKey != null) {
-      state.collapsedGroups = { ...state.collapsedGroups, [groupKey]: !state.collapsedGroups[groupKey] }
-      render()
+    const every = target.getAttribute('data-fold-all')
+    if (every != null) {
+      toggleFoldAll(JSON.parse(every))
       return
     }
+    const groupKey = target.getAttribute('data-fold')
+    if (groupKey != null) {
+      toggleFold(groupKey)
+      return
+    }
+    const pinId = target.getAttribute('data-pin')
+    if (pinId) { togglePin(pinId); return }
+    if (target.hasAttribute('data-grip')) return
 
     const hideId = target.getAttribute('data-hide-tool') || target.getAttribute('data-show-tool')
     if (hideId) {
@@ -3247,16 +3436,11 @@
     if (el.hasAttribute('data-display-session-groups')) {
       const d = listDisplay(); d.sessionGroups = el.checked; saveListDisplay(d); return
     }
-    if (el.id === 'filter-sort') { state.sort = el.value; render(); return }
+    if (el.id === 'filter-sort') { state.sort = el.value; void saveView('sort'); render(); return }
     if (el.id === 'filter-repo') { state.repo = el.value; render(); return }
     if (el.id === 'filter-source') { state.source = el.value; render(); return }
     if (el.id === 'filter-hidden') { state.showHidden = el.checked; render(); return }
-    if (el.id === 'filter-group-repo') {
-      state.groupByRepo = el.checked
-      if (window.orca && window.orca.storage) void window.orca.storage.set('groupByRepo', state.groupByRepo).catch(() => undefined)
-      render()
-      return
-    }
+    if (el.id === 'filter-group') { state.groupBy = el.value; void saveView('groupBy'); render(); return }
     if (el.id === 'mail-via') { state.mail.via = el.value; render(); return }
     if (el.id === 'custom-auth') { state.customAuth = el.value; render(); return }
     if (el.id === 'add-key-preset') { state.addKeyPreset = el.value; render(); return }
@@ -3335,6 +3519,10 @@
       e.preventDefault()
       void saveAnyApiKey()
     }
+
+    if (e.key === 'Escape' && state.drag) { e.preventDefault(); endDrag(); return }
+    const grip = (e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target.closest ? e.target.closest('[data-grip]') : null
+    if (grip) { e.preventDefault(); stepPin(grip.getAttribute('data-grip'), e.key === 'ArrowUp' ? -1 : 1); return }
 
     // Modal focus trap: keep Tab inside the topmost open dialog or confirmation.
     if (e.key === 'Tab') {
@@ -3420,12 +3608,10 @@
     }
 
     if (window.orca && window.orca.storage) {
-      const h = await window.orca.storage.get('hidden').catch(() => [])
-      if (Array.isArray(h)) state.hidden = h.filter(x => typeof x === 'string')
-      const g = await window.orca.storage.get('groupByRepo').catch(() => false)
-      if (typeof g === 'boolean') state.groupByRepo = g
-      const ld = await window.orca.storage.get('listDisplay').catch(() => null)
-      state.listDisplay = normalizeListDisplay(ld)
+      if (typeof window.orca.storage.onDidChange === 'function') {
+        window.orca.storage.onDidChange(change => { if (change && change.key in SHARED_VIEW) void loadView(change.key) })
+      }
+      await Promise.all(Object.keys(SHARED_VIEW).map(readView))
     }
 
     if (window.orca && window.orca.plugin) {

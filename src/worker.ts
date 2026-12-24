@@ -15,9 +15,9 @@ import type {
 import {
   abbreviate, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
   renameGuide, type AgentModelsInput, type RenameExample, cardProblems, counts, firstLine, hashText, ID, matchWorkspace,
-  parseAbbreviations, parseSummary, repoOf, revisePrompt, summaryPrompt, SUMMARY_VERSION, toRow,
+  parseAbbreviations, parseSummary, repoOf, revisePrompt, summaryPrompt, SUMMARY_VERSION, toRow, waitingText,
   type Summary, type Workspace,
-  needsSessionAssignment, alertLevel,
+  needsSessionAssignment, alertLevel, botHomeOf, parseBotFolders,
 } from './logic'
 
 export interface RunOptions { input?: string; env?: Record<string, string>; cwd?: string }
@@ -108,7 +108,7 @@ function inside(path: string): boolean {
   return real.startsWith(root) && !real.includes('/../')
 }
 
-let last: Board = { rows: [], repos: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '' }
+let last: Board = { rows: [], repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '' }
 let lastJson = ''
 let cards = new Map<string, { card: string; pickup: string }>()
 let iconOverrides: Record<string, string> = {}
@@ -150,7 +150,39 @@ async function listed(orca: OrcaWorkerApi): Promise<Record<string, unknown>[]> {
   return data.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
 }
 
-async function build(orca: OrcaWorkerApi): Promise<Board> {
+// Orca has no plugin call for the person's bot folders, so this reads that one field, and nothing else, from the
+// state Orca saves on this Mac. Read-only; when it is not there, bots are listed without folders.
+const FOLDERS_SQL = "select json_extract(payload, '$.botSidebarFolders') from profile_state_documents where domain = 'ui'"
+const FOLDERS_MS = 30_000
+let folders: { at: number; value: ReturnType<typeof parseBotFolders> } = { at: 0, value: parseBotFolders('') }
+
+async function botFolders(fresh: boolean): Promise<ReturnType<typeof parseBotFolders>> {
+  if (!fresh && Date.now() - folders.at < FOLDERS_MS) return folders.value
+  try {
+    const base = join(deps.home, 'Library', 'Application Support', 'orca')
+    const index = JSON.parse((await deps.readText(join(base, 'orca-profile-index.json'))) ?? '{}') as { activeProfileId?: unknown }
+    const profile = typeof index.activeProfileId === 'string' && /^[\w-]+$/.test(index.activeProfileId) ? index.activeProfileId : 'local-default'
+    const db = join(base, 'profiles', profile, 'profile-state.db')
+    if (!deps.exists(db)) { folders = { at: Date.now(), value: parseBotFolders('') }; return folders.value }
+    const r = await deps.run(['/usr/bin/sqlite3', '-readonly', '-cmd', '.timeout 1000', db, FOLDERS_SQL], 5_000)
+    // A busy moment keeps the folders it had; only a good answer replaces them.
+    folders = { at: Date.now(), value: r.code === 0 ? parseBotFolders(r.stdout) : folders.value }
+  } catch { folders = { at: Date.now(), value: folders.value } }
+  return folders.value
+}
+
+const botIds: Record<string, string> = {}
+/** The id Orca files a bot under; its folder name when the bot has no readable record. */
+async function botId(home: string): Promise<string> {
+  if (botIds[home]) return botIds[home]
+  try {
+    const id = (JSON.parse((await deps.readText(join(home, 'bot.json'))) ?? '{}') as { id?: unknown }).id
+    if (typeof id === 'string' && id) return (botIds[home] = id)
+  } catch { /* being written: ask again next time */ }
+  return home.split('/').pop() ?? ''
+}
+
+async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
   try {
     const [items, wss] = await Promise.all([listed(orca), workspaces(orca)])
     const next = new Map<string, { card: string; pickup: string }>()
@@ -159,6 +191,7 @@ async function build(orca: OrcaWorkerApi): Promise<Board> {
       const rec = await readRecord(String(item.id ?? ''))
       const row = toRow(item, rec)
       if (!row) continue
+      row.waitingText = waitingText(row.waitingFor, await ownerName())
       const orcaWorktree = typeof (rec?.orca as { worktree?: unknown } | undefined)?.worktree === 'string'
         ? (rec!.orca as { worktree: string }).worktree : ''
       const ws = (orcaWorktree && wss.find(w => w.id === orcaWorktree)) || matchWorkspace(row.cwd, wss)
@@ -167,6 +200,8 @@ async function build(orca: OrcaWorkerApi): Promise<Board> {
         row.workspaceName = ws.project && ws.project !== ws.name ? `${ws.project}/${ws.name}` : ws.name
       }
       row.repo = repoOf(row.cwd, ws)
+      const home = botHomeOf(ws?.path ?? '', deps.home) || botHomeOf(row.cwd, deps.home)
+      if (home) row.bot = await botId(home)
       const pickup = String(rec?.pickup_file ?? '')
       next.set(row.id, { card: String(item.card ?? ''), pickup })
       const s = sums[row.id]
@@ -177,9 +212,12 @@ async function build(orca: OrcaWorkerApi): Promise<Board> {
       rows.push(row)
     }
     cards = next
+    const filed = rows.some(r => r.bot) ? await botFolders(fresh) : parseBotFolders('')
+    for (const r of rows) r.botFolder = filed.folderOf[r.bot] ?? ''
     return {
       rows,
       repos: allRepos(wss, rows),
+      botFolders: filed.folders,
       iconOverrides: { ...iconOverrides },
       enabledTools: [...toolConfig.enabledTools],
       readAt: Date.now(),
@@ -231,14 +269,14 @@ async function hiddenIds(orca: OrcaWorkerApi): Promise<string[]> {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
 }
 
-async function refresh(orca: OrcaWorkerApi, force = false): Promise<Board> {
+async function refresh(orca: OrcaWorkerApi, force = false, fresh = false): Promise<Board> {
   const gen = generation
   await ready
   if (gen !== generation) return last
-  const b = await build(orca)
+  const b = await build(orca, fresh)
   if (gen !== generation) return last
   if (!b.error) last = b
-  const json = JSON.stringify({ rows: b.rows, error: b.error })
+  const json = JSON.stringify({ rows: b.rows, botFolders: b.botFolders, error: b.error })
   if (force || json !== lastJson) {
     lastJson = json
     orca.panels.post('watches.changed', b)
@@ -332,7 +370,7 @@ async function setting(orca: OrcaWorkerApi, key: string): Promise<unknown> {
 // Orca keeps a plugin's choices in its own folder. A copy goes to the watch folder, so a
 // reinstall (or a copy installed from another place) starts where the last one left off.
 
-const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden', 'listDisplay'] as const
+const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden', 'listDisplay', 'groupBy', 'sort', 'pinned'] as const
 const SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat'] as const
 const SETTING_DEFAULTS: Record<string, string> = {
   summarizer: 'haiku',
@@ -2209,7 +2247,7 @@ let debounce: ReturnType<typeof setTimeout> | null = null
 
 export default function activate(orca: OrcaWorkerApi): void {
   generation++
-  orca.panels.handle('watches.list', async input => (input?.fresh || !last.readAt ? refresh(orca, true) : last))
+  orca.panels.handle('watches.list', async input => (input?.fresh || !last.readAt ? refresh(orca, true, !!input?.fresh) : last))
   orca.panels.handle('watches.detail', async ({ id }) => detail(id))
   /** Do it, then copy the choices to the backup. */
   const kept = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -2260,7 +2298,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (key === 'hidden') {
       void statusBar(orca, last)
       void ready.then(() => backup(orca))
-    } else if (key === 'listDisplay') {
+    } else if (key === 'listDisplay' || key === 'groupBy' || key === 'sort' || key === 'pinned') {
       void ready.then(() => backup(orca))
     }
   })
@@ -2288,6 +2326,6 @@ export function deactivate(): void {
   timer = null
   debounce = null
   unwatch = null
-  last = { rows: [], repos: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '' }
+  last = { rows: [], repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '' }
   lastJson = ''
 }

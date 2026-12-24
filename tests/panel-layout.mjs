@@ -17,13 +17,13 @@ const a = smoke.indexOf('const mockOrca = String.raw`') + 'const mockOrca = Stri
 let mock = smoke.slice(a, smoke.indexOf('\n`\n', a))
 mock += `
 const many = (bucket, n, extra) => Array.from({ length: n }, (_, i) => row(bucket[0] + 'x' + i, { bucket, repo: 'ops', sessionIds: ['sess-' + bucket + (i < 2 ? 'same' : i)],
-  summary: { title: i ? 'Vendor reply number ' + i : 'Beth Ring: Cross Lanes lease renewal and Parkland amendment', waiting: 'Reply from Beth Ring regarding Parkland lease terms', onFire: ['Read the thread', 'Draft a reply'], changed: 'Beth replied with a countersigned copy of the amendment' }, ...extra }))
+  summary: { title: i ? 'Vendor reply number ' + i : 'Pat Rivers: Main Street lease renewal and Riverside amendment', waiting: 'Reply from Pat Rivers regarding Riverside lease terms', onFire: ['Read the thread', 'Draft a reply'], changed: 'Pat replied with a countersigned copy of the amendment' }, ...extra }))
 rows.splice(0, rows.length, ...many('waiting', 3, {}), ...many('changed', 9, { status: 'delivered', fired: now - 300, expires: null, hasPickup: true }), ...many('ended', 25, { status: 'expired', closed: now - 1800, expires: now - 3600 }))
 rows[0].workspaceId = 'ws1'; rows[0].repo = 'operations-workspace/main-with-a-quite-long-name'
 rows[2].summary = { title: 'https://example.com/a/very/long/url/without/any/spaces/at/all?query=123456789', waiting: 'Check https://example.com/another/very/long/url/without/any/spaces/at/all', onFire: [], changed: '' }; rows[0].workspaceName = 'operations-workspace/main'
 const baseReq = window.orca.plugin.request
 window.orca.plugin.request = async (type, input) => {
-  if (type === 'watches.detail') return { card: '# Watch card\\n\\n## What it checks\\nAny reply on https://mail.google.com/mail/u/0/#inbox/FMfcgzQXKDkLwmVbNpRqStUvWxYz123456\\n\\n## When it fires\\n- Read \`a_really_long_identifier_name_without_spaces_at_all\`\\n- Draft a reply', pickup: '## Write-up\\nBeth replied. See /Users/someone/code_projects/operations/leases/cross-lanes-parkland-amendment-final.pdf' }
+  if (type === 'watches.detail') return { card: '# Watch card\\n\\n## What it checks\\nAny reply on https://mail.google.com/mail/u/0/#inbox/FMfcgzQXKDkLwmVbNpRqStUvWxYz123456\\n\\n## When it fires\\n- Read \`a_really_long_identifier_name_without_spaces_at_all\`\\n- Draft a reply', pickup: '## Write-up\\nPat replied. See /Users/someone/code_projects/operations/leases/main-street-example-amendment-final.pdf' }
   if (type === 'watches.getSettings') return { ...(await baseReq(type, input)), abbreviations: 'insurance=ins\\nAcme Supply and Logistics International=Acme' }
   if (/mailAccounts|listMail/i.test(type)) return { ok: true, message: '', accounts: ['someone.with.a.very.long.name@example-corporation.com', 'short@example.com'] }
   if (/argets|sessions/.test(type)) return { targets: [{ label: 'Operations bot with a very long display name', detail: 'claude · operations-workspace/main · active 3m ago', agent: 'claude', isBot: true, isCurrent: false }, { label: 'This session', detail: 'Current session · codex', agent: 'codex', isCurrent: true }], ok: true }
@@ -40,12 +40,16 @@ const click = s => `(() => { const e = document.querySelector(${JSON.stringify(s
 const act = n => click('[data-action="' + n + '"]')
 const settings = t => [act('open-settings'), click('[data-settings-tab="' + t + '"]')]
 const detail = [click('[data-open-id="wx0"]')]
+const group = v => `(() => { const e = document.getElementById('filter-group'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })) })()`
+const board = "(() => { const d = window.__rows; d[0].bot = 'b1'; d[0].botFolder = 'f1'; d[1].bot = 'b2'; d[1].repo = 'A bot with quite a long name for a narrow panel'; window.__on['watches.changed']({ rows: d, repos: [], botFolders: [{ id: 'f1', name: 'Operations and everything else that belongs with it' }], iconOverrides: {}, enabledTools: [], readAt: 2, error: '' }) })()"
 const states = {
   'list': [], 'list-changed': [click('[data-tab="changed"]')], 'list-ended': [click('[data-tab="ended"]')],
   'list-customize': [act('toggle-display-menu')], 'list-compact': [act('toggle-display-menu'), "(() => { const e = document.getElementById('display-density'); e.value = 'compact'; e.dispatchEvent(new Event('change', { bubbles: true })) })()"], 'list-filters': [act('toggle-filters')],
   'list-search-focused': ["document.getElementById('search-input').focus()"],
   'list-search-typed': ["(() => { const e = document.getElementById('search-input'); e.focus(); e.value = 'vendor'; e.dispatchEvent(new Event('input', { bubbles: true })) })()"],
-  'list-by-repo': [act('toggle-filters'), "(() => { const c = [...document.querySelectorAll('.card-box input[type=checkbox]')]; c.forEach(x => x.click()) })()"],
+  'list-by-repo': [act('toggle-filters'), group('repo')],
+  'list-folders': [board, act('toggle-filters'), group('folders'), act('toggle-filters')],
+  'list-pinned': [board, act('toggle-filters'), group('folders'), act('toggle-filters'), click('[data-pin="wx0"]'), click('[data-pin="wx2"]')],
   'detail': detail, 'detail-drawers': [...detail, "document.querySelectorAll('details.drawer').forEach(d => d.open = true)"],
   'detail-rename': [...detail, act('start-rename')], 'detail-stop': [...detail, act('ask-stop')],
   'detail-move': [...detail, act('toggle-switch-session')], 'detail-edit': [...detail, act('open-edit-card')],
@@ -72,7 +76,7 @@ const detect = `(() => {
   const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).join('.') : '')
   const add = (kind, el, extra) => issues.push(kind + ' | ' + name(el) + ' | ' + (el.innerText || el.value || el.placeholder || '').replace(/\\s+/g, ' ').slice(0, 70) + (extra ? ' | ' + extra : ''))
   if (document.documentElement.scrollWidth > W + 1) issues.push('page scrolls sideways by ' + (document.documentElement.scrollWidth - W) + 'px')
-  const ok = '.density-compact .watch-row-meta, .session-group-label, .sibling-title, .watch-row-sub, .sr-only'
+  const ok = '.density-compact .watch-row-meta, .session-group-label, .watch-row-sub, .sr-only'
   const cv = document.createElement('canvas').getContext('2d')
   const roots = [...document.querySelectorAll('#app *, body > .modal-backdrop *')]
   for (const el of roots) {
@@ -121,7 +125,8 @@ try {
     await send('Emulation.setDeviceMetricsOverride', { width: w, height: 900, deviceScaleFactor: 1, mobile: false })
     for (const [s, steps] of Object.entries(states)) {
       await send('Page.navigate', { url: 'file://' + join(dir, 'index.html') + '?' + w + s })
-      await sleep(330)
+      for (let i = 0; i < 60 && !(await run("!!document.querySelector('.watch-row')")); i++) await sleep(50)
+      await sleep(100)
       for (const step of steps) { await run(step); await sleep(130) }
       await sleep(120)
       const issues = await run(detect)
