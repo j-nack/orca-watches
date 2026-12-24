@@ -59,7 +59,14 @@ export interface DaemonStatus {
   summary: string
 }
 
+/** How a watch tells the person: only when a chat did not take it or needs them; every time; a message but
+ *  never the phone; or nothing outside this panel. */
+export const ALERT_LEVELS = ['needed', 'always', 'message', 'quiet'] as const
+export type AlertLevel = typeof ALERT_LEVELS[number]
+
 export interface AlertAndEngineConfig {
+  /** The usual level, for a watch that has none of its own. */
+  alertDefault: AlertLevel
   macosNotify: boolean
   slackBotSaved: boolean
   slackReadSaved: boolean
@@ -129,6 +136,14 @@ export interface WatchRow {
   agent: string
   hasCard: boolean
   hasPickup: boolean
+  /** The level this watch uses now; null when the installed watcher is too old to have levels. */
+  alert: AlertLevel | null
+  /** True when the level was set on this watch, false when it follows the usual one. */
+  alertOwn: boolean
+  /** An agent's own watch: it never messages the person, whatever the level. */
+  silent: boolean
+  /** What the woken session said the person must do; '' when nothing. */
+  needs: string
 }
 
 export interface Board {
@@ -168,6 +183,7 @@ declare module 'orca' {
     'watches.list': { input: { fresh?: boolean }; output: Board }
     'watches.detail': { input: { id: string }; output: { card: string; pickup: string } }
     'watches.stop': { input: { id: string }; output: Outcome }
+    'watches.setAlert': { input: { id: string; level: AlertLevel | 'default' }; output: Outcome }
     'watches.open': { input: { id: string }; output: Outcome }
     'watches.saveCard': { input: { id: string; text: string }; output: Outcome & { problems: string[] } }
     'watches.revise': { input: { id: string }; output: Outcome }

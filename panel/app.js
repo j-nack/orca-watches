@@ -659,6 +659,29 @@
     render()
   }
 
+  const ALERT_LABELS = {
+    needed: ['Only when I’m needed', 'Silent while a chat handles it. You hear when no chat could take it, when the chat needs you, or when it stops without saying.'],
+    always: ['Every time', 'Every firing, on every channel set up below, your phone included.'],
+    message: ['Message only, never my phone', 'Every firing, by Slack or your custom command, or on the desktop if neither is set up.'],
+    quiet: ['Nothing, just show it here', 'No notice is sent. A watch that can no longer be read still alerts you.'],
+  }
+  const alertOptions = current => Object.entries(ALERT_LABELS)
+    .map(([v, [label]]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${label}</option>`).join('')
+
+  async function setAlert(id, level) {
+    state.busy = 'alert'
+    state.note = null
+    render()
+    try {
+      const o = await window.orca.plugin.request('watches.setAlert', { id, level }, { timeoutMs: 60000 })
+      if (!o.ok) state.note = { tone: 'danger', text: o.message }
+    } catch (err) {
+      state.note = { tone: 'danger', text: `That did not work: ${String(err && err.message || err).slice(0, 160)}` }
+    }
+    state.busy = ''
+    render()
+  }
+
   async function runAction(kind, id) {
     state.busy = kind
     state.note = null
@@ -683,7 +706,7 @@
   }
 
   const DRAFT_SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarFormat']
-  const DRAFT_ENGINE_KEYS = ['macosNotify', 'slackDmUser', 'alertsChannel', 'phoneCmd', 'notifyCmd', 'healthPingUrl', 'ownEmails', 'defaultGoogle', 'orcaWake', 'pickupModel', 'pickupBackupModel']
+  const DRAFT_ENGINE_KEYS = ['alertDefault', 'macosNotify', 'slackDmUser', 'alertsChannel', 'phoneCmd', 'notifyCmd', 'healthPingUrl', 'ownEmails', 'defaultGoogle', 'orcaWake', 'pickupModel', 'pickupBackupModel']
 
   /** Keep unsaved form values over fresh tools/daemon data. Actions like saving a token must not erase a draft. */
   function mergeSettingsPreservingDraft(fresh, touched = state.settingsDirty) {
@@ -1828,6 +1851,7 @@
 
       <div class="divider"></div>
 
+      ${r.needs ? `<div class="callout warning"><div class="callout-title">Needs you</div><div>${esc(r.needs)}</div></div>` : ''}
       ${s.changed ? `<div><div class="section-heading">What changed</div><div>${esc(s.changed)}</div></div>` : ''}
       ${s.waiting ? `<div><div class="section-heading">Waiting for</div><div>${esc(s.waiting)}</div></div>` : ''}
       ${s.onFire && s.onFire.length ? `
@@ -1836,6 +1860,18 @@
           <ul class="bullet-list">
             ${s.onFire.map(x => `<li><span class="bullet-arrow">→</span><span>${esc(x)}</span></li>`).join('')}
           </ul>
+        </div>
+      ` : ''}
+      ${r.alert && r.bucket !== 'ended' ? `
+        <div>
+          <label class="section-heading" for="watch-alert">How it tells you</label>
+          ${r.silent ? `<div>Nothing is sent. This is an agent’s own watch.</div>` : `
+            <select class="select" id="watch-alert" data-focus-key="watch-alert" ${state.busy ? 'disabled' : ''}>
+              <option value="default" ${r.alertOwn ? '' : 'selected'}>Usual${r.alertOwn ? ' level from Settings' : `: ${ALERT_LABELS[r.alert][0]}`}</option>
+              ${alertOptions(r.alertOwn ? r.alert : '')}
+            </select>
+            <div class="muted text-xs" style="margin-top:4px;">${ALERT_LABELS[r.alert][1]}</div>
+          `}
         </div>
       ` : ''}
       ${!r.summary ? (r.summaryError
@@ -2316,6 +2352,14 @@
         <div>
           <h3 class="section-heading">Alerts &amp; identity</h3>
           <div class="muted text-xs">Choose how Watches notifies you when something changes, and tell it which accounts are yours so your own messages never trigger a watch.</div>
+        </div>
+
+        <div>
+          <label class="field-label" for="eng-alert-default">When a watch fires, tell me</label>
+          <select class="select" id="eng-alert-default" data-focus-key="eng-alert-default">
+            ${alertOptions(e.alertDefault || 'needed')}
+          </select>
+          <div class="muted text-xs" style="margin-top:4px;">${ALERT_LABELS[e.alertDefault || 'needed'][1]} An agent can suggest a different level for one watch, and you can change it on that watch.</div>
         </div>
 
         <div class="row-between card-box" style="padding:8px 10px;">
@@ -3238,12 +3282,15 @@
       return
     }
 
+    if (el.id === 'watch-alert') { void setAlert(state.selectedId, el.value); return }
+
     if (state.settings) {
       if (el.id === 'set-summarizer') { state.settings.summarizer = el.value; markSettingsDirty({ immediate: true }); render(); return }
       if (el.id === 'set-backup') { state.settings.summarizerBackup = el.value; markSettingsDirty({ immediate: true }); render(); return }
       if (el.id === 'set-agent') { state.settings.reviseAgent = el.value; markSettingsDirty({ immediate: true }); return }
       if (el.id === 'set-sb-format') { state.settings.statusBarFormat = el.value; markSettingsDirty({ immediate: true }); return }
       if (state.settings.engineConfig) {
+        if (el.id === 'eng-alert-default') { state.settings.engineConfig.alertDefault = el.value; markSettingsDirty({ immediate: true }); render(); return }
         if (el.id === 'eng-macos-notify') { state.settings.engineConfig.macosNotify = el.checked; markSettingsDirty({ immediate: true }); return }
         if (el.id === 'eng-orca-wake') { state.settings.engineConfig.orcaWake = el.checked; markSettingsDirty({ immediate: true }); return }
         if (el.id === 'eng-pickup-model') { state.settings.engineConfig.pickupModel = el.value; markSettingsDirty({ immediate: true }); return }

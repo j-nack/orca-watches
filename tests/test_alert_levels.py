@@ -1,0 +1,169 @@
+"""Who is told, when: the alert levels, and the report a woken session owes. No network, no real Orca."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("test_chat_wake", Path(__file__).with_name("test_chat_wake.py"))
+base = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(base)
+watch, IDLE = base.watch, base.IDLE
+
+
+class AlertLevelTests(base.ChatWakeTests):
+    def config(self, **kw):
+        with open(watch.CONFIG, "w") as f:
+            json.dump(kw, f)
+
+    def rec(self):
+        return watch.load(self.record["id"])
+
+    def age(self, seconds):
+        w = self.rec()
+        w["await_report"]["at"] = time.time() - seconds
+        watch.save(w)
+
+    def check(self, state="done", fail=None, **orca):
+        self.set_orca(places=[dict(IDLE[0], state=state)], **orca)
+        sent = []
+
+        def dm(text, channel=None):
+            if fail:
+                raise fail
+            sent.append(text)
+            return {"ts": "1"}
+        if self.rec().get("await_report"):
+            watch.check_report(self.rec(), dm)
+        return sent
+
+    def report(self, *args):
+        sent = []
+        a = type("A", (), {"id": self.record["id"], "needs": "", "handled": False, **dict(args)})()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = watch.cmd_report(a, dm=lambda t, channel=None: (sent.append(t), {"ts": "1"})[1])
+        return code, sent, out.getvalue()
+
+    # ---- which level applies
+    def test_the_watch_beats_the_setting_and_a_bad_value_is_the_default(self):
+        for own, usual, want in ((None, None, "needed"), (None, "always", "always"), ("quiet", "always", "quiet"),
+                                 ("loud", "message", "message"), (None, "loud", "needed"), (None, 7, "needed")):
+            with self.subTest(own=own, usual=usual):
+                self.config(**({"alert_default": usual} if usual is not None else {}))
+                self.assertEqual(watch.alert_level({"alert": own} if own else {}), want)
+
+    def test_each_level_on_a_woken_chat(self):
+        for level, notices, owed in (("needed", 0, True), ("always", 1, True), ("message", 1, True), ("quiet", 0, False)):
+            with self.subTest(level=level):
+                w, ran, dms = self.fire(record=dict(self.record, alert=level))
+                self.assertTrue(w.get("woke_orca"))
+                self.assertEqual((len(dms), "await_report" in w), (notices, owed))
+                text = self.sends()[-1][self.sends()[-1].index("--text") + 1]
+                self.assertEqual(" report " in text, level != "quiet")
+
+    def test_no_chat_to_wake_tells_the_person_unless_quiet(self):
+        for level, notices in (("needed", 1), ("always", 1), ("message", 1), ("quiet", 0)):
+            with self.subTest(level=level):
+                w, ran, dms = self.fire(record=dict(self.record, alert=level), places=[])
+                self.assertTrue(ran)
+                self.assertEqual(len(dms), notices)
+                self.assertNotIn("await_report", w)
+
+    def test_message_level_never_texts_a_phone(self):
+        for level, phone in (("needed", True), ("always", True), ("message", False)):
+            with self.subTest(level=level), patch.object(watch, "slack_dm", return_value={"ts": "1"}) as dm:
+                watch.tell_owner(dict(self.record, alert=level), watch.slack_dm, "x")
+                self.assertEqual(dm.call_args.kwargs["phone"], phone)
+
+    # ---- the report
+    def test_handled_sends_nothing_then_or_later(self):
+        self.fire()
+        code, sent, _ = self.report(("handled", True))
+        self.assertEqual((code, sent), (0, []))
+        self.assertNotIn("await_report", self.rec())
+        self.assertEqual(self.check(), [])
+
+    def test_needs_tells_the_person_once_with_what_to_do(self):
+        self.fire()
+        code, sent, _ = self.report(("needs", "Approve the draft reply"))
+        self.assertEqual((code, len(sent)), (0, 1))
+        self.assertIn("Approve the draft reply", sent[0])
+        self.assertNotIn("await_report", self.rec())
+        self.assertEqual(self.rec()["report"]["needs"], "Approve the draft reply")
+
+    def test_a_report_must_say_exactly_one_thing_about_a_real_watch(self):
+        self.fire()
+        for args in ((), (("needs", "x"), ("handled", True)), (("needs", "x"), ("id", "../../etc")),
+                     (("needs", "x"), ("id", "deadbeef"))):
+            with self.subTest(args=args):
+                code, sent, _ = self.report(*args)
+                self.assertEqual((code, sent), (1, []))
+        self.assertIn("await_report", self.rec())
+
+    def test_a_chat_that_reports_before_the_wake_returns_is_not_chased(self):
+        real = watch.orca_wake
+
+        def quick(*a, **k):
+            out = real(*a, **k)
+            self.report(("handled", True))
+            return out
+        with patch.object(watch, "orca_wake", quick):
+            w, _, dms = self.fire()
+        self.assertTrue(w.get("woke_orca"))
+        self.assertNotIn("await_report", w)
+        self.assertEqual(dms, [])
+
+    # ---- no report
+    def test_silence_is_never_taken_as_handled(self):
+        for state, age, notices in (("done", 60, 0), ("done", 300, 1), ("blocked", 300, 1), ("waiting", 300, 1),
+                                    ("working", 300, 0), ("working", 3700, 1)):
+            with self.subTest(state=state, age=age):
+                self.fire()
+                self.age(age)
+                self.assertEqual(len(self.check(state)), notices)
+                self.assertEqual("await_report" in self.rec(), not notices)
+                self.assertEqual(self.check(state), [])          # once per firing
+
+    def test_a_closed_chat_tells_the_person(self):
+        self.fire()
+        self.age(300)
+        self.assertIn("closed", self.check(chat_gone=True)[0])
+
+    def test_a_failed_notice_is_tried_again_then_given_up(self):
+        self.fire()
+        self.age(300)
+        self.check(fail=RuntimeError("offline"))
+        self.assertIn("offline", self.rec()["last_error"])
+        self.assertEqual(len(self.check()), 1)
+        self.fire()
+        self.age(300)
+        for _ in range(12):
+            self.check(fail=RuntimeError("offline"))
+        self.assertNotIn("await_report", self.rec())
+
+    def test_terminal_agents_are_read_from_orcas_agent_list(self):
+        w = {"id": "c0ffee01", "orca": {"terminal": "term_1"}}
+        for state, want in (("working", "working"), ("blocked", "needs"), ("done", "done"), (None, "unknown")):
+            agents = [{"paneKey": "t:l", "agentType": "codex", "state": state}] if state else []
+            with self.subTest(state=state), patch.object(watch, "_orca_show", return_value={"tabId": "t", "leafId": "l"}), \
+                    patch.object(watch, "_orca", return_value={"agents": agents}):
+                self.assertEqual(watch.woken_state(w), want)
+
+    def test_the_level_can_be_changed_on_a_running_watch(self):
+        watch.save(dict(self.record, status="open"))
+        self.command("alert", self.record["id"], "quiet")
+        self.assertEqual(self.rec()["alert"], "quiet")
+        self.command("alert", self.record["id"], "default")
+        self.assertNotIn("alert", self.rec())
+
+
+for name in dir(base.ChatWakeTests):                  # only this file's own tests, not the inherited ones
+    if name.startswith("test_") and name not in vars(AlertLevelTests):
+        setattr(AlertLevelTests, name, None)
+
+if __name__ == "__main__":
+    unittest.main()

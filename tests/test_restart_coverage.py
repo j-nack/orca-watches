@@ -132,7 +132,8 @@ class RestartTests(base.ChatWakeTests):
         self.assertFalse(ran)
         self.assertEqual(len(self.sends()), 1)
         self.assertNotIn("orca_wait_until", w)
-        self.assertEqual(len(dms), 1)
+        self.assertEqual(dms, [])                          # told only if the session needs them
+        self.assertIn("await_report", w)
 
     def test_orca_up_on_the_next_sweep_is_woken_then(self):
         rec = dict(self.record)
@@ -162,7 +163,8 @@ class RestartTests(base.ChatWakeTests):
         self.assertTrue(w.get("woke_orca"))
         self.assertEqual(w["status"], "picked_up")
         self.assertNotIn("orca_wait_until", w)
-        self.assertEqual(len(dms), 1)
+        self.assertEqual(dms, [])                          # told only if the session needs them
+        self.assertIn("await_report", w)
         self.assertEqual(len(self.sends()), 1)
 
     def test_after_the_deadline_the_write_up_and_one_notice_happen(self):
@@ -231,7 +233,8 @@ class RestartTests(base.ChatWakeTests):
         self.assertNotIn("chat", w["orca"])
         typed.assert_called_once()
         self.assertEqual(self.sends(), [])
-        self.assertEqual(len(dms), 1)
+        self.assertEqual(dms, [])                          # told only if the session needs them
+        self.assertIn("await_report", w)
 
     def test_a_chat_that_cannot_be_resumed_falls_back_to_the_write_up(self):
         w, ran, dms = self.fire(chat_gone=True)          # no Orca answer to the resume

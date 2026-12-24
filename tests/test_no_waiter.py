@@ -100,7 +100,7 @@ class NoWaiterTests(Base):
                 self.assertNotIn("orca_wait_until", w)
 
     def test_the_last_day_wakes_the_chat_and_retries_when_busy(self):
-        for state, extra, status, sends, dms in (("done", {}, "expired", 1, 1), ("working", {}, "picking_up", 0, 0),
+        for state, extra, status, sends, dms in (("done", {}, "expired", 1, 0), ("working", {}, "picking_up", 0, 0),
                                                  ("working", {"orca_wait_until": time.time() - 5}, "expired", 0, 1)):
             with self.subTest(state=state, extra=extra):
                 rec = dict(self.record, status="open", source="fake", target={"task": "t"}, baseline={"v": 1},

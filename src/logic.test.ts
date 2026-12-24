@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import {
   applyCardEdits, classifyAndSortModels, isAggregatorName, matchBuiltinForMcp, parseAbbreviationsCsv,
-  parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf,
+  ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, writeUpBody,
 } from './logic'
 
 test('parseCard and applyCardEdits update edited sections while preserving untouched ones', () => {
@@ -143,4 +143,42 @@ test('parseSummary reads the plain JSON line agy prints (real output, 2026-12-15
   assert.deepEqual(parseSummary(real)?.onFire, ['Read the full email thread', 'Draft a reply for you'])
   assert.equal(parseSummary('Using model gemini-4-hydrogen\n' + real)?.title, 'Gate Co: Gate repair quote')
   assert.equal(parseSummary('flags provided but not defined: -m'), null)
+})
+
+test('alert fields: an older watcher that has no levels shows none, and a bad level is not invented', () => {
+  const old = toRow({ id: 'a1b2c3d4', status: 'open' }, null)!
+  assert.deepEqual([old.alert, old.alertOwn, old.silent, old.needs], [null, false, false, ''])
+  const now = toRow({ id: 'a1b2c3d4', status: 'open', alert: 'quiet', alert_own: true, needs: 'Approve it' }, null)!
+  assert.deepEqual([now.alert, now.alertOwn, now.needs], ['quiet', true, 'Approve it'])
+  assert.equal(toRow({ id: 'a1b2c3d4', status: 'open', alert: 'loud' }, null)!.alert, null)
+})
+
+const SUMMARY_ROW = { label: 'Pat: lease', source: 'gmail', waitingFor: 'Sam gets a reply', onFire: 'Draft a reply for Sam', status: 'open' }
+
+test('summary text: the owner becomes "you", other people and ordinary words stay', () => {
+  assert.equal(scrubForSummary("Sam's draft goes to Sam Lee, not Sam Jones", 'Sam Lee'), 'your draft goes to you, not Sam Jones')
+  assert.equal(ownerFirstName('Will Smith'), '') // "will" is also a word
+  assert.equal(scrubForSummary('Will reply in May', 'Will Smith'), 'Will reply in May')
+  assert.equal(scrubForSummary('Nothing to swap', ''), 'Nothing to swap')
+})
+
+test('summary text: addresses, links and long ids are left out', () => {
+  const t = scrubForSummary('Reply from ann@example.com on [the thread](https://example.com/x) task 86b7abc12, call 555-010-0199')
+  for (const gone of ['@', 'http', '86b7abc12', '0199']) assert.ok(!t.includes(gone), t)
+  assert.ok(t.includes('the thread'))
+})
+
+test('summary prompt: asks what changed only for a watch that fired, and passes the recorded change', () => {
+  const waiting = summaryPrompt({ ...SUMMARY_ROW, bucket: 'waiting' }, '', [], '', ['a reply arrived'], 'Sam Lee')
+  assert.ok(!waiting.includes('"changed"') && !waiting.includes('a reply arrived'))
+  const fired = summaryPrompt({ ...SUMMARY_ROW, bucket: 'changed' }, '# Watch\n\n## Handed to the Orca session\n\nnotes', [], '', ['a reply arrived'], 'Sam Lee')
+  assert.ok(fired.includes('"changed"') && fired.includes('a reply arrived') && !fired.includes('Write-up of the change'))
+  assert.equal(writeUpBody('x\n## Pickup write-up (read-only)\nPat signed.'), 'Pat signed.')
+})
+
+test('settleSummary: no change is reported before a watch fires, and "None" is not a change', () => {
+  const s = { title: 't', waiting: '', onFire: [], changed: 'New reply received' }
+  assert.equal(settleSummary(s, 'waiting').changed, '')
+  assert.equal(settleSummary(s, 'changed').changed, 'New reply received')
+  assert.equal(settleSummary({ ...s, changed: 'None.' }, 'changed').changed, '')
 })

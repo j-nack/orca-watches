@@ -70,6 +70,18 @@ test('hidden watches leave the status bar count', async () => {
   await w.deactivate()
 })
 
+test('alert level: only a known level for a known watch reaches the watcher', async () => {
+  const m = fakeMachine()
+  const w = await mountWorker(main, { host: host() })
+  await w.request('watches.list', { fresh: true })
+  assert.equal((await w.request('watches.setAlert', { id: 'a1b2c3d4', level: 'quiet' })).ok, true)
+  assert.equal((await w.request('watches.setAlert', { id: 'a1b2c3d4', level: 'default' })).ok, true)
+  assert.equal((await w.request('watches.setAlert', { id: 'a1b2c3d4', level: '--help' as never })).ok, false)
+  assert.equal((await w.request('watches.setAlert', { id: 'nope', level: 'quiet' })).ok, false)
+  assert.deepEqual(m.runs.filter(r => r[2] === 'alert').map(r => r.slice(3)), [['a1b2c3d4', 'quiet'], ['a1b2c3d4', 'default']])
+  await w.deactivate()
+})
+
 test('stop runs the watch tool only for a waiting watch', async () => {
   const m = fakeMachine()
   const w = await mountWorker(main, { host: host() })
@@ -570,6 +582,7 @@ test('engine config: saves alerts, owner identity, pickup models, and tests macO
   const m = fakeMachine({ '/home/test/.claude/watch/config.json': JSON.stringify({ existing_flag: true }) })
   const w = await mountWorker(main, { host: host() })
   const res = await w.request('watches.saveEngineConfig', {
+    alertDefault: 'message',
     macosNotify: true,
     slackDmUser: 'U0123',
     alertsChannel: 'C0456',
@@ -583,6 +596,7 @@ test('engine config: saves alerts, owner identity, pickup models, and tests macO
   assert.equal(res.ok, true)
   const saved = JSON.parse(m.written['/home/test/.claude/watch/config.json'])
   assert.equal(saved.existing_flag, true)
+  assert.equal(saved.alert_default, 'message')
   assert.equal(saved.slack_dm_user, 'U0123')
   assert.equal(saved.alerts_channel, 'C0456')
   assert.deepEqual(saved.own_emails, ['a@example.com', 'b@example.com'])

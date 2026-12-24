@@ -162,14 +162,17 @@ class ChatWakeTests(unittest.TestCase):
         self.assertEqual(len(s), 1)
         self.assertEqual(s[0][2], "orca_session_id:" + CHAT)
         self.assertEqual(s[0][s[0].index("--text") + 1],
-                         watch.ORCA_WAKE_TEXT.format(id=self.record["id"], pickup=w["pickup_file"]))
+                         watch._wake_text(self.record, w["pickup_file"]))
+        self.assertTrue(s[0][s[0].index("--text") + 1].startswith(
+            watch.ORCA_WAKE_TEXT.format(id=self.record["id"], pickup=w["pickup_file"])))
         self.assertNotIn("a reply arrived", json.dumps(self.orca_log()))     # never the changed data
         self.assertFalse(any(c[0] == "terminal" for c in self.orca_log()))
         self.rpc.assert_not_called()
         self.assertTrue(any(c[:2] == ["agent", "wait"] and c[2] == "req-0001-abcd" for c in self.orca_log()))
         self.assertEqual(w["orca"].get("chat"), CHAT)
         self.assertNotIn("terminal", w["orca"])
-        self.assertTrue(dms and "Woke your Orca session" in dms[-1])
+        self.assertEqual(dms, [])                          # the woken chat reports back; no notice yet
+        self.assertIn("a reply arrived", w["await_report"]["happened"])
 
     def test_a_chat_that_cannot_take_it_falls_back_to_the_write_up(self):
         cases = [

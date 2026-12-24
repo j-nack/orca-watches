@@ -30,14 +30,14 @@ const now = Math.floor(Date.now() / 1000)
 const row = (id, o) => ({
   id, label: '', status: 'open', bucket: 'waiting', source: 'command', what: '', waitingFor: '', nextStep: '', onFire: '',
   started: now - 3600, expires: now + 5 * 86400, lastChecked: now - 16 * 60, fired: null, closed: null, nudgeDue: null,
-  cwd: '', lastError: '', fails: 0, workspaceId: '', workspaceName: '', repo: 'feature-request-bot', name: '', summary: null,
+  cwd: '', lastError: '', fails: 0, alert: 'needed', alertOwn: false, silent: false, needs: '', workspaceId: '', workspaceName: '', repo: 'feature-request-bot', name: '', summary: null,
   sessionIds: ['d93b565a-2ab2-40aa-aa11-111111111111'], agent: 'claude', hasCard: true, hasPickup: false, ...o,
 })
 const rows = [
   row('a1', { summary: { title: 'Orca: Descriptive agent tab titles', waiting: 'Reviewing whether the tab title change is ready to ship', onFire: [], changed: '' } }),
   row('a2', { label: 'Request: OpenCode effort levels', summary: null, summaryError: 'antigravity:gemini-4-hydrogen: flags provided but not defined: -m <b id="injected">x</b> ' + 'Z'.repeat(160) }),
   row('a3', { summary: { title: 'Orca: Usage-aware worker picker', waiting: '', onFire: [], changed: '' }, expires: null }),
-  row('b1', { bucket: 'changed', status: 'delivered', source: 'clickup', repo: 'studio', expires: null, fired: now - 300, summary: { title: 'ClickUp: Checklist reset on reopen', waiting: '', onFire: [], changed: 'Checklist now resets when a task moves back to To do.' }, sessionIds: ['other-session-1234'] }),
+  row('b1', { bucket: 'changed', needs: 'Approve the draft reply', alert: 'always', alertOwn: true, status: 'delivered', source: 'clickup', repo: 'studio', expires: null, fired: now - 300, summary: { title: 'ClickUp: Checklist reset on reopen', waiting: '', onFire: [], changed: 'Checklist now resets when a task moves back to To do.' }, sessionIds: ['other-session-1234'] }),
   row('c1', { bucket: 'ended', status: 'expired', source: 'sheets', repo: 'web-app', expires: now - 3600, closed: now - 1800, fired: null, summary: null, sessionIds: [] }),
 ]
 const settings = () => ({
@@ -78,7 +78,7 @@ const settings = () => ({
   detectedClis: { claude: true, codex: false, gemini: false },
   daemon: { installed: true, running: true, homeDir: '/Users/me/.watch', summary: 'Background watcher running (checks every 5 min)' },
   engineConfig: {
-    macosNotify: true, slackBotSaved: false, slackReadSaved: false, slackDmUser: '', alertsChannel: '',
+    alertDefault: 'needed', macosNotify: true, slackBotSaved: false, slackReadSaved: false, slackDmUser: '', alertsChannel: '',
     phoneCmd: '', notifyCmd: '', healthPingUrl: '', ownEmails: 'me@example.com', defaultGoogle: '', orcaWake: true,
     pickupModel: 'claude-sonnet', pickupBackupModel: 'haiku',
   },
@@ -164,6 +164,13 @@ const driver = String.raw`
       // Test runs the current draft and keeps its drawer open.
       document.querySelector('[data-settings-tab="notifications"]').click()
       await wait(30)
+      const level = document.getElementById('eng-alert-default')
+      ok('Settings offers the four alert levels', level?.options.length === 4 && level.value === 'needed')
+      window.__requests.length = 0
+      level.value = 'message'
+      level.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(90)
+      ok('The usual alert level saves by itself', window.__requests.some(r => r.type === 'watches.saveEngineConfig' && r.input.alertDefault === 'message'))
       const drawer = document.querySelector('details[data-drawer="phone"]')
       drawer.querySelector('summary').click()
       await wait(30)
@@ -315,8 +322,23 @@ const driver = String.raw`
       const failed = document.querySelector('.summary-note[data-summary-state="failed"]')
       ok('Failed summary names the reason and where to fix it', !!failed && /flags provided but not defined/.test(failed.textContent) && /Settings → Models/.test(failed.textContent), failed && failed.textContent.slice(0, 120))
       ok('The reason is escaped text, not markup', !!failed && !failed.querySelector('#injected') && failed.innerHTML.includes('&lt;b'))
+      const pick = document.getElementById('watch-alert')
+      ok('A watch without its own level shows the usual one', pick?.value === 'default' && /Only when/.test(pick.selectedOptions[0].textContent))
+      window.__requests.length = 0
+      pick.value = 'quiet'
+      pick.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(80)
+      ok('Changing one watch sends its id and level', window.__requests.some(r => r.type === 'watches.setAlert' && r.input.id === 'a2' && r.input.level === 'quiet'))
       ok('A long reason wraps inside the panel', !!failed && failed.scrollWidth <= failed.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1)
       ok('Failed wording replaces the pending wording', !document.querySelector('.summary-note[data-summary-state="pending"]'))
+      document.querySelector('[data-action="back-list"]').click()
+      await wait(80)
+      document.querySelector('[data-tab="changed"]').click()
+      await wait(60)
+      document.querySelector('[data-open-id="b1"]').click()
+      await wait(120)
+      ok('What the session needs from the person is on the watch', /Needs you/.test(document.body.textContent) && /Approve the draft reply/.test(document.body.textContent))
+      ok('A watch with its own level shows it', document.getElementById('watch-alert')?.value === 'always')
       document.querySelector('[data-action="back-list"]').click()
       await wait(80)
       const ended = document.querySelector('[data-tab="ended"]')

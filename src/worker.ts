@@ -13,11 +13,11 @@ import type {
   AlertAndEngineConfig, BackupModelId, Board, DaemonStatus, ModelOption, Outcome, SessionTarget, StatusBarFormat, StatusBarToneMode, SummaryModelId, ToolSubItem, WatchRow, WatchSettingsState, WatchToolItem,
 } from './protocol'
 import {
-  abbreviate, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
+  abbreviate, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
   renameGuide, type AgentModelsInput, type RenameExample, cardProblems, counts, firstLine, hashText, ID, matchWorkspace,
   parseAbbreviations, parseSummary, repoOf, revisePrompt, summaryPrompt, SUMMARY_VERSION, toRow,
   type Summary, type Workspace,
-  needsSessionAssignment,
+  needsSessionAssignment, alertLevel,
 } from './logic'
 
 export interface RunOptions { input?: string; env?: Record<string, string>; cwd?: string }
@@ -443,9 +443,26 @@ async function pickupText(path: string): Promise<string> {
   return path && inside(path) ? ((await deps.readText(path)) ?? '') : ''
 }
 
+/** What the checker recorded when the watch fired; without it a watch answered inside a chat has no change to summarize. */
+async function recordedChanges(id: string): Promise<string[]> {
+  const rec = await readRecord(id)
+  const pending = rec?.pending && typeof rec.pending === 'object' ? (rec.pending as { changes?: unknown }).changes : undefined
+  const list = Array.isArray(rec?.changes) ? rec.changes : pending
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string').slice(0, 8) : []
+}
+
+/** The person's name from their Mac account, so summaries can say "you". Never leaves the prompt; '' when there is none. */
+let ownerCached: Promise<string> | null = null
+function ownerName(): Promise<string> {
+  ownerCached ??= deps.run(['/usr/bin/id', '-F'], 5_000).then(o => (o.code === 0 ? firstLine(o.stdout).trim().slice(0, 80) : ''), () => '')
+  return ownerCached
+}
+
 async function sourceHash(r: WatchRow, pickupPath: string): Promise<string> {
-  const pickup = r.bucket === 'changed' ? (await pickupText(pickupPath)).slice(0, 2500) : ''
-  return hashText([SUMMARY_VERSION, r.label, r.waitingFor, r.onFire, pickup, JSON.stringify(pairs)].join('\u0001'))
+  const fired = r.bucket === 'changed'
+  const pickup = fired ? writeUpBody(await pickupText(pickupPath)).slice(0, 2500) : ''
+  const changes = fired ? (await recordedChanges(r.id)).join('\n') : ''
+  return hashText([SUMMARY_VERSION, fired ? 'fired' : '', r.label, r.waitingFor, r.onFire, pickup, changes, JSON.stringify(pairs), await ownerName()].join('\u0001'))
 }
 
 function shorten(s: Summary): Summary {
@@ -604,7 +621,8 @@ async function giveBackLocal(orca: OrcaWorkerApi): Promise<void> {
 }
 
 async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupPath: string, gen: number): Promise<boolean> {
-  const prompt = summaryPrompt(r, r.bucket === 'changed' ? await pickupText(pickupPath) : '', pairs, renameGuide(renames))
+  const fired = r.bucket === 'changed'
+  const prompt = summaryPrompt(r, fired ? await pickupText(pickupPath) : '', pairs, renameGuide(renames), fired ? await recordedChanges(r.id) : [], await ownerName())
   const chain = await summarizerChain(orca, prompt)
   if (!chain.length || gen !== generation) return false
   const room = join(deps.tmp, 'orca-watches-summary')
@@ -618,7 +636,8 @@ async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupP
     await noteLocal(step.id)
     const out = await deps.run(step.argv, SUMMARY_MS, { input: step.input, env: { ...env, ...step.env }, cwd: room })
     if (gen !== generation) return false
-    const s = out.code === 0 ? parseSummary(out.stdout) : null
+    const parsed = out.code === 0 ? parseSummary(out.stdout) : null
+    const s = parsed && settleSummary(parsed, r.bucket)
     if (s) {
       if (i > 0) orca.log(`summary for ${r.id} written by backup (${step.id}) after primary (${chain[0].id}) failed`)
       sums[r.id] = { h, s: { ...s, by: step.id } }
@@ -714,6 +733,18 @@ async function stop(id: string): Promise<Outcome> {
   return out.code === 0
     ? { ok: true, message: 'Stopped. It no longer checks for changes.' }
     : { ok: false, message: `Could not stop it: ${firstLine(out.stderr || out.stdout)}` }
+}
+
+/** How loudly one watch tells the person; 'default' goes back to the usual level from Settings. */
+async function setAlert(id: string, level: unknown): Promise<Outcome> {
+  const r = row(id)
+  if (!r || !ID.test(id)) return { ok: false, message: 'That watch is no longer in the list.' }
+  if (level !== 'default' && !alertLevel(level)) return { ok: false, message: 'That is not an alert level.' }
+  const out = await deps.run(['/usr/bin/python3', script(), 'alert', id, String(level)], RUN_MS)
+  if (out.code === 0) return { ok: true, message: 'Saved.' }
+  return { ok: false, message: /invalid choice/.test(out.stderr)
+    ? 'The background watcher is an older version. Install it again from Settings.'
+    : `Could not change it: ${firstLine(out.stderr || out.stdout)}` }
 }
 
 /** Bring up the session that started the watch, in Orca:
@@ -1363,6 +1394,7 @@ async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daem
   const asCmd = (v: unknown) => (Array.isArray(v) ? JSON.stringify(v) : typeof v === 'string' ? v : '')
 
   const engineConfig: AlertAndEngineConfig = {
+    alertDefault: alertLevel(cfg.alert_default) ?? 'needed',
     macosNotify: cfg.macos_notify !== false,
     slackBotSaved: savedKeys.has('ALERT_BOT_TOKEN'),
     slackReadSaved: savedKeys.has('WATCH_SLACK_READ_TOKEN'),
@@ -1855,6 +1887,7 @@ async function saveEngineConfig(patch: Partial<AlertAndEngineConfig>): Promise<O
     } catch { /* ignore */ }
   }
 
+  if (alertLevel(patch.alertDefault)) cfg.alert_default = patch.alertDefault
   if (typeof patch.macosNotify === 'boolean') cfg.macos_notify = patch.macosNotify
   if (typeof patch.orcaWake === 'boolean') cfg.orca_wake = patch.orcaWake
   if (typeof patch.slackDmUser === 'string') {
@@ -2180,6 +2213,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
   orca.panels.handle('watches.stop', async ({ id }) => {
     const o = await stop(id)
+    await refresh(orca, true)
+    return o
+  })
+  orca.panels.handle('watches.setAlert', async ({ id, level }) => {
+    const o = await setAlert(id, level)
     await refresh(orca, true)
     return o
   })
