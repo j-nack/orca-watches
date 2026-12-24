@@ -348,6 +348,16 @@
       .trim()
   }
 
+  /** A title without the repo or bot name in front (mirrors src/logic.ts). */
+  function withoutHome(title, home) {
+    const words = String(home || '').match(/[\p{L}\p{N}]+/gu)
+    if (!words) return title
+    const m = new RegExp(`^\\s*${words.join('[^\\p{L}\\p{N}]*')}\\s*(?::|\\s[-–—])\\s*(?=\\S)`, 'iu').exec(title)
+    if (!m) return title
+    const rest = title.slice(m[0].length)
+    return rest.charAt(0).toUpperCase() + rest.slice(1)
+  }
+
   function displayOf(r) {
     const base = r.summary || {
       title: clip((declutter(r.label).split(/(?<=[.;!?])\s|\s[—–-]\s/)[0] || r.label), 44),
@@ -355,7 +365,7 @@
       onFire: String(r.onFire || '').split(/\s\/\s|\n+/).map(s => declutter(s.replace(/^[-*•\s]+/, ''))).filter(Boolean).slice(0, 4).map(s => clip(s, 64)),
       changed: '',
     }
-    return r.name ? { ...base, title: r.name } : base
+    return { ...base, title: r.name || withoutHome(base.title, r.repo) }
   }
 
   /** One status tone for the list icon, detail badge, and tests: accent/success/warning/danger/neutral. */
@@ -396,7 +406,7 @@
   }
 
   /** User-selected metadata facts for one row, in a stable order across all tabs. */
-  function rowMetaItems(r, nowMs) {
+  function rowMetaItems(r, nowMs, shownUnder = '') {
     const display = listDisplay()
     const out = []
     if (display.fields.checked) {
@@ -408,7 +418,7 @@
       const l = left(r.expires, nowMs)
       if (l) out.push(l)
     }
-    if (display.fields.repo && r.repo) out.push(r.repo)
+    if (display.fields.repo && r.repo && r.repo !== shownUnder) out.push(r.repo)
     if (display.fields.source) out.push(sourceName(r.source))
     return out
   }
@@ -1503,14 +1513,14 @@
     const hiddenVisibleCount = state.hidden.filter(id => b.rows.some(r => r.id === id)).length
 
     const display = listDisplay()
-    const renderRowBtn = r => {
+    const renderRowBtn = (r, shownUnder = '') => {
       const d = displayOf(r)
       const broken = r.status === 'open' && r.fails >= 6
       const tone = statusTone(r)
       const iconHtml = broken ? uiIcon('warning', 14) : toolIconSvg(r.source, sourceName(r.source), 14)
       const substance = rowSubstance(r, d)
       const showSubstance = display.density === 'comfortable' && display.fields.summaryLine && !!substance
-      const meta = rowMetaItems(r, state.now)
+      const meta = rowMetaItems(r, state.now, shownUnder)
       return `<button type="button" class="watch-row density-${display.density} title-lines-${display.titleLines}" data-open-id="${esc(r.id)}" role="listitem">
         <span class="watch-icon-badge ${toneIconClass(tone)}">${iconHtml}</span>
         <span class="watch-row-text">
@@ -1524,13 +1534,16 @@
 
     // Group watches linked to the same agent session behind a real header; each group can collapse.
     const sessionKeyOf = r => (Array.isArray(r.sessionIds) && r.sessionIds.length ? r.sessionIds[0] : '')
-    const renderSessionBlocks = list => {
-      if (!display.sessionGroups) return list.map(renderRowBtn).join('')
+    // `section` is the repo heading the rows already sit under; a name shown there is not repeated below it.
+    const renderSessionBlocks = (list, section = '') => {
+      if (!display.sessionGroups) return list.map(r => renderRowBtn(r, section)).join('')
       const sessionCounts = new Map()
       for (const r of list) {
         const sk = sessionKeyOf(r)
         if (sk) sessionCounts.set(sk, (sessionCounts.get(sk) || 0) + 1)
       }
+      const onlyOne = section && sessionCounts.size === 1 && [...sessionCounts.values()][0] === list.length
+      if (onlyOne) return list.map(r => renderRowBtn(r, section)).join('')
       const blocks = []
       const emitted = new Set()
       for (const r of list) {
@@ -1540,7 +1553,8 @@
           emitted.add(sk)
           const groupRows = list.filter(x => sessionKeyOf(x) === sk)
           const collapsed = !!state.collapsedGroups[sk]
-          const label = groupRows[0].repo || groupRows[0].workspaceName || 'Same session'
+          const own = groupRows[0].repo || groupRows[0].workspaceName
+          const label = own && own !== section ? own : 'Same session'
           blocks.push(`
             <div class="session-group ${collapsed ? 'collapsed' : ''}" role="group" aria-label="${groupRows.length} watches in ${esc(label)}">
               <button type="button" class="session-group-header" data-toggle-session-group="${esc(sk)}" aria-expanded="${collapsed ? 'false' : 'true'}" data-focus-key="group:${esc(sk)}">
@@ -1548,12 +1562,12 @@
                 <span class="group-count" title="${groupRows.length} watch${groupRows.length === 1 ? '' : 'es'}">${groupRows.length}<span class="sr-only"> watches</span></span>
               </button>
               ${collapsed ? '' : `<div class="session-group-rows">
-                ${groupRows.map(renderRowBtn).join('')}
+                ${groupRows.map(x => renderRowBtn(x, section || label)).join('')}
               </div>`}
             </div>
           `)
         } else {
-          blocks.push(renderRowBtn(r))
+          blocks.push(renderRowBtn(r, section))
         }
       }
       return blocks.join('')
@@ -1580,7 +1594,7 @@
                 <span>${esc(rp)}</span>
                 <span class="group-count" title="${groupRows.length} watch${groupRows.length === 1 ? '' : 'es'}">${groupRows.length}<span class="sr-only"> watches</span></span>
               </div>
-              <div class="watch-list" role="list">${renderSessionBlocks(groupRows)}</div>
+              <div class="watch-list" role="list">${renderSessionBlocks(groupRows, rp)}</div>
             </div>
           `
         }).join('')}</div>`

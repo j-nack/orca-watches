@@ -451,6 +451,13 @@ async function recordedChanges(id: string): Promise<string[]> {
   return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string').slice(0, 8) : []
 }
 
+/** The email subject on the record: what tells two watches on the same person apart. */
+async function recordedSubject(id: string): Promise<string> {
+  const target = (await readRecord(id))?.target
+  const subject = target && typeof target === 'object' ? (target as { subject?: unknown }).subject : ''
+  return typeof subject === 'string' ? subject : ''
+}
+
 /** The person's name from their Mac account, so summaries can say "you". Never leaves the prompt; '' when there is none. */
 let ownerCached: Promise<string> | null = null
 function ownerName(): Promise<string> {
@@ -462,7 +469,7 @@ async function sourceHash(r: WatchRow, pickupPath: string): Promise<string> {
   const fired = r.bucket === 'changed'
   const pickup = fired ? writeUpBody(await pickupText(pickupPath)).slice(0, 2500) : ''
   const changes = fired ? (await recordedChanges(r.id)).join('\n') : ''
-  return hashText([SUMMARY_VERSION, fired ? 'fired' : '', r.label, r.waitingFor, r.onFire, pickup, changes, JSON.stringify(pairs), await ownerName()].join('\u0001'))
+  return hashText([SUMMARY_VERSION, fired ? 'fired' : '', r.label, r.waitingFor, r.onFire, pickup, changes, JSON.stringify(pairs), await ownerName(), await recordedSubject(r.id)].join('\u0001'))
 }
 
 function shorten(s: Summary): Summary {
@@ -622,7 +629,7 @@ async function giveBackLocal(orca: OrcaWorkerApi): Promise<void> {
 
 async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupPath: string, gen: number): Promise<boolean> {
   const fired = r.bucket === 'changed'
-  const prompt = summaryPrompt(r, fired ? await pickupText(pickupPath) : '', pairs, renameGuide(renames), fired ? await recordedChanges(r.id) : [], await ownerName())
+  const prompt = summaryPrompt({ ...r, subject: await recordedSubject(r.id) }, fired ? await pickupText(pickupPath) : '', pairs, renameGuide(renames), fired ? await recordedChanges(r.id) : [], await ownerName())
   const chain = await summarizerChain(orca, prompt)
   if (!chain.length || gen !== generation) return false
   const room = join(deps.tmp, 'orca-watches-summary')

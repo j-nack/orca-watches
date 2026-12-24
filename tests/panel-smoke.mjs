@@ -301,6 +301,20 @@ const driver = String.raw`
       density2.dispatchEvent(new Event('change', { bubbles: true }))
       await wait(30)
 
+      // A name the list already shows as a heading is not repeated under it.
+      const times = () => (document.querySelector('.repo-group, .watch-list')?.innerText.match(/feature-request-bot/gi) || []).length
+      ok('Session heading: the rows under it do not repeat its name', times() === 1, 'shown ' + times())
+      const setGroup = async on => {
+        if (!document.getElementById('filter-group-repo')) { document.querySelector('[data-action="toggle-filters"]').click(); await wait(30) }
+        const g = document.getElementById('filter-group-repo')
+        g.checked = on
+        g.dispatchEvent(new Event('change', { bubbles: true }))
+        await wait(30)
+      }
+      await setGroup(true)
+      ok('Grouped by repo: one heading, no second heading, all rows kept', times() === 1 && !document.querySelector('.session-group-header') && document.querySelectorAll('.watch-row').length === 3, 'shown ' + times())
+      await setGroup(false)
+
       // Arrow key moves both tab and focus.
       const waitingTab = document.getElementById('watch-tab-waiting')
       waitingTab.focus()
