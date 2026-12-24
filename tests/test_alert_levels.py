@@ -131,6 +131,21 @@ class AlertLevelTests(base.ChatWakeTests):
                 self.assertTrue(direct or "Approve it" in sent[0])
                 self.assertEqual(self.check(), [])
 
+    def test_a_report_during_a_sweep_starts_another(self):
+        self.fire()
+        kicks = []
+
+        def sweep():
+            kicks.append(1)
+            if len(kicks) == 2:                          # the first was already under way and had passed this watch
+                self.assertEqual(len(self.check("working")), 1)
+            return True
+        a = type("A", (), {"id": self.record["id"], "needs": "Approve it", "handled": False})()
+        with patch.object(watch, "run_sweep_now", sweep), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(watch.cmd_report(a), 0)
+        self.assertEqual(len(kicks), 2)
+        self.assertIn("TOLD", out.getvalue())
+
     def test_a_sandboxed_agent_is_told_what_happens_next(self):
         self.fire()
         with patch.object(watch, "save", side_effect=PermissionError(1, "Operation not permitted")):

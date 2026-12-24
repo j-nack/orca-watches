@@ -2499,7 +2499,8 @@ def _wake_text(w, pickup_path, followup=False):
 
 
 REPORT_TEXT = ('Before you end your turn, run: /usr/bin/python3 "{script}" report {id} --needs "<the one thing the person must do, '
-               'in one short sentence>" or, if they need to do nothing, /usr/bin/python3 "{script}" report {id} --handled')
+               'in one short sentence>". A draft to approve, a question or a decision counts. Only if nothing at all is left for them, '
+               'run instead: /usr/bin/python3 "{script}" report {id} --handled')
 REPORT_GRACE = 4 * 60            # a turn that just ended may still be writing its report
 REPORT_MAX = 60 * 60             # a turn running longer than this is reported to the person as still working
 NEEDS_PERSON = {"blocked", "waiting"}
@@ -2555,8 +2556,17 @@ def cmd_report(a, dm=None):
             latest = load(a.id)
             latest["await_report"] = dict(owed or {"at": now()}, text=text)
             save(latest)
-        if run_sweep_now():
-            print(f"RECORDED: the watcher is telling the person about watch {a.id} now.")
+        started = False
+        for _ in range(5):                       # a run already under way may have passed this watch: ask again
+            if not run_sweep_now():
+                break
+            started = True
+            _pause(3)
+            if not load(a.id).get("await_report"):
+                print(f"TOLD the person about watch {a.id}.")
+                return 0
+        if started:
+            print(f"RECORDED: the watcher tells the person about watch {a.id} within about 5 minutes.")
             return 0
     if not tell_or_keep(w, dm or slack_dm, owed, text):
         print("NOTICE NOT SENT. Tell the person here; the watcher will try again in about 5 minutes.")
