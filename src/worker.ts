@@ -696,14 +696,14 @@ async function summarizeMissing(orca: OrcaWorkerApi): Promise<void> {
         changed = true
         const row = last.rows.find(x => x.id === r.id)
         const s = sums[r.id].s
-        if (row && s) { row.summary = shorten(s); row.summaryError = undefined }
+        if (row && s) { row.summary = shorten(s); delete row.summaryError }
         orca.panels.post('watches.changed', last)
       } else if (gen !== generation || (await summarizerChain(orca, '')).length === 0) break // off, stopped, or no command
       else {
         // It failed: show the reason on the row now, not at the next refresh.
         const row = last.rows.find(x => x.id === r.id)
         const e = sums[r.id]
-        if (row && !e?.s) { row.summaryError = e?.err; orca.panels.post('watches.changed', last) }
+        if (row && !e?.s) { if (e?.err) row.summaryError = e.err; else delete row.summaryError; orca.panels.post('watches.changed', last) }
       }
     }
     if (changed && gen === generation) await statusBar(orca, last)

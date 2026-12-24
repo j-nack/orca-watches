@@ -1241,7 +1241,9 @@ const runRouter = async (calls: string[], summaries = 1) => {
   await w.request('watches.list', { fresh: true })
   for (let i = 0; i < 300 && calls.filter(c => c === 'summary').length < summaries; i++) await new Promise(r => setTimeout(r, 10))
   await new Promise(r => setTimeout(r, 400))
+  const board = await w.request('watches.list', {})
   await w.deactivate()
+  return board
 }
 
 for (const before of ['unloaded', 'sleeping']) {
@@ -1282,4 +1284,17 @@ test('local model: a server that does not report load state is never sent an unl
   await runRouter(calls)
   assert.ok(calls.includes('summary'))
   assert.ok(!calls.some(c => c.startsWith('unload') || c === 'slots'))
+})
+
+test('the list kept after a summary is written holds nothing Orca cannot pass on to the panel', async () => {
+  const calls = routerMachine({ before: 'unloaded' })
+  const board = await runRouter(calls)
+  const holes: string[] = []
+  const walk = (v: unknown, at: string) => {
+    if (v === undefined) holes.push(at)
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, `${at}.${k}`)
+  }
+  walk(board, 'board')
+  assert.ok(calls.includes('summary'))
+  assert.deepEqual(holes, [])
 })
