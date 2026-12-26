@@ -28,6 +28,7 @@ rows.splice(0, rows.length,
   ex('v4', 'web-app', 'github', 2, 5, 'PR 482: review and checks', 'A review on the sign-in change, or a failed check'),
   ex('v5', 'web-app', 'command', 1, 2, 'Staging build: result', 'The staging build to finish and report its result'),
   ex('v6', 'Finance Bot', 'sheets', 4, 4, 'Budget sheet: updated totals', 'The totals row in the budget to change'),
+  ex('n1', 'Studio Bot', 'gmail', 2, 1, 'Harbor Signs: revised quote', '', { bucket: 'changed', status: 'picked_up', outcome: 'needs', needs: 'Approve the draft reply accepting the new price', fired: now - 1500 }),
   ...[1, 2].map(i => ex('d' + i, 'Studio Bot', 'gmail', 2, 1, 'Pat: signed proposal', '', { bucket: 'changed', status: 'delivered', fired: now - 900 })),
   ex('e1', 'Studio Bot', 'gmail', 2, 1, 'Old thread', '', { bucket: 'ended', status: 'expired', closed: now - 9000 }))
 const baseReq = window.orca.plugin.request
@@ -58,6 +59,7 @@ const shots = {
   'watches-detail': [click('[data-open-id="v1"]'), "document.querySelectorAll('details.drawer')[1].open = true"],
   'watches-alerts': [...settings('notifications'), click('[data-drawer="phone"] summary')],
   'watches-settings': settings('sources'),
+  'watches-setup': ["window.__on['watches.changed']({ rows: [], repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 3, error: '', watcher: { state: 'none', outdated: false }, needsTools: false, connected: '', guide: '', summariesOff: false })"],
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))

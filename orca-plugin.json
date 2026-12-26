@@ -3,7 +3,7 @@
   "id": "watches",
   "name": "Watches",
   "version": "0.13.0",
-  "description": "See everything your agents are waiting on: pinned watches, bots grouped by folder, short summaries, alerts only when you are needed, primary+backup models, and guided card editing.",
+  "description": "Your agent waits for an email reply, a review or a file change without using AI. Watches checks every few minutes and wakes the Orca chat when something changes. macOS only; adds a background job when you ask.",
   "engines": {
     "orca": ">=1.4.291"
   },
