@@ -636,13 +636,176 @@ def describe(w, changes):
                f"     /usr/bin/python3 \"{os.path.abspath(__file__)}\" notify {w['id']} "
                "--happened \"<what changed>\" --did \"<what you did>\" --waiting \"<what you need from the user, or nothing>\" "
                "--next \"<the one step you suggest>\"",
-               "     Keep each of those to one short sentence."])])
+               "     Keep each of those to one short sentence a phone can show: who and what in plain words, no ids, codes,",
+               "     file names or markdown. --waiting is the one thing only the user can do, or the word nothing."])])
 
 
 AGENT_ONLY = re.compile(r"\s*\((?:message id|ts) [^)]*\)\.?(?:\s*Read it with your email tools\.)?")
 
 
-def dm_text(label, happened, did, waiting, where, next_step="", note=""):
+# --------------------------------------------------------------------------- the phone text
+# The owner reads a notice on a phone: three short plain lines (what happened and to whom / where things
+# stand / the one thing to do, or "Nothing needed from you."), no codes, ids, file names or markdown.
+# dm_text() builds the full notice, which also carries .phone, the text a phone gets. Everything that
+# reaches a phone (phone_cmd, or a notify_cmd that texts) goes through phone_of(), which refuses raw text.
+class Notice(str):
+    """A notice's Slack text, carrying .phone (the plain text for a phone) and .label."""
+    phone = ""
+    label = ""
+
+
+def with_phone(text, phone, label=""):
+    n = Notice(text)
+    n.phone, n.label = phone or "", label or getattr(text, "label", "")
+    return n
+
+
+PHONE_MAX_LINES, PHONE_MAX_LINE = 3, 140
+_RAW_PHONE = re.compile(r"Command output changed|\(- before|\s\|\s|/Users/|~/|\.(?:md|json|py|sh)\b|"
+                        r"\b[0-9a-f]{8,}\b|Open Claude|pick it up|\bthe card\b|\bwatch [0-9a-f]{8}\b", re.I)
+_NOTHING = ("", "nothing", "none", "no", "n/a", "nothing needed", "nothing needed from you")
+
+
+def phone_clean(text):
+    t = re.sub(r"[*`#]+", "", (text or "").replace("\r", ""))
+    return "\n".join(l for l in (" ".join(x.split()) for x in t.split("\n")) if l)
+
+
+def _cut(s, n=PHONE_MAX_LINE):
+    s = s.strip()
+    if len(s) <= n:
+        return s
+    head = s[:n - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return (head or s[:n - 1]) + "…"
+
+
+def phone_fallback(label=""):
+    who = _cut(phone_clean(label).replace("\n", " "), 60) or "A watch"
+    return f"{who}: something changed.\nCheck it when you're at your computer."
+
+
+def phone_of(text, label=""):
+    """The text a phone gets: the notice's .phone if it has one, else the text itself, cleaned, kept to
+    three short lines; raw-looking text (a before/after dump, a path, an id) becomes the plain fallback."""
+    label = label or getattr(text, "label", "")
+    t = phone_clean(getattr(text, "phone", "") or str(text))
+    if not t or _RAW_PHONE.search(t):
+        return phone_fallback(label)
+    return "\n".join(_cut(l) for l in t.split("\n")[:PHONE_MAX_LINES])
+
+
+def phone_derive(label, happened, did, waiting, next_step=""):
+    """Three plain lines from the pieces dm_text got (a session's `notify --happened/--did/--waiting/--next`)."""
+    h = phone_clean(happened).replace("\n", " ")
+    first = h if h.lower().startswith(phone_clean(label).lower()[:20]) else f"{phone_clean(label)}: {h}"
+    second = phone_clean(next_step or did).replace("\n", " ")
+    w = phone_clean(waiting).replace("\n", " ")
+    third = "Nothing needed from you." if w.strip(" .").lower() in _NOTHING else f"Needs you: {w}"
+    return "\n".join(x for x in (first, second, third) if x)
+
+
+def phone_section(body):
+    """The write-up's 'Phone text' section (up to three lines), or ''."""
+    out, on = [], False
+    for line in (body or "").splitlines():
+        bare = line.strip().strip("#*_ \t").strip()
+        if bare.rstrip(":").lower() == "phone text":
+            on = True
+            continue
+        if on:
+            if not bare:
+                if out:
+                    break
+                continue
+            if line.strip().startswith("#") or bare.rstrip(":").lower() in WRITEUP_HEADINGS:
+                break
+            out.append(re.sub(r"^(?:[-*]|\d+[.)])\s*", "", bare))
+    return "\n".join(out[:PHONE_MAX_LINES])
+
+
+def run_translator(w, changes):
+    """config.json "phone_translators": [{"match": "<text in the watch's command>", "cmd": [abs path, ...]}].
+    A matching one gets {label, what, cmd, old, changes} as JSON on stdin and prints the phone text, so a
+    skill that understands its own command's output writes the wording, not this engine. '' when none
+    matches or it fails."""
+    cmd = (w.get("target") or {}).get("cmd") or []
+    cmdline = " ".join(str(c) for c in cmd) if isinstance(cmd, list) else str(cmd)
+    for t in config().get("phone_translators") or []:
+        if not (t.get("match") and t["match"] in (cmdline or w.get("what", "")) and t.get("cmd")):
+            continue
+        payload = {"label": w.get("label") or w.get("what"), "what": w.get("what"), "cmd": cmd,
+                   "old": (w.get("baseline") or {}).get("out", ""), "changes": changes}
+        try:
+            r = subprocess.run(list(t["cmd"]), input=json.dumps(payload), capture_output=True, text=True,
+                               timeout=20, env=dict(os.environ, PATH=clean_env()["PATH"]))
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"watch {w.get('id')}: phone translator failed to run: {e!r}")
+            continue
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+        log(f"watch {w.get('id')}: phone translator exited {r.returncode}: {(r.stderr or '').strip()[:150]}")
+    return ""
+
+
+def pickup_phone_text(w, label, changes, body, ok):
+    t = run_translator(w, changes)
+    if t:
+        return t
+    sec = phone_section(body) if ok else ""
+    if sec:
+        return sec
+    if ok:
+        s = first_sentences(body, 140)
+        if s and not s.startswith("The write-up is in"):
+            return f"{phone_clean(label)}: {s}\nMore detail when you're at your computer."
+    return ""      # phone_of() turns this into the plain fallback; the raw change never goes to a phone
+
+
+OUTBOX = os.path.join(HOME, "outbox")
+OUTBOX_TRIES = 3
+
+
+def outbox_add(text):
+    """A text that could not be sent from here (a session whose app may not control Messages) waits as a
+    file; the always-on job sends it on its next pass, because that program is allowed to."""
+    os.makedirs(OUTBOX, exist_ok=True)
+    name = os.path.join(OUTBOX, f"{int(time.time() * 1000)}-{os.getpid()}.txt")
+    with open(name + ".tmp", "w") as f:
+        f.write(text)
+    os.replace(name + ".tmp", name)
+    return name
+
+
+def outbox_drain():
+    """Send what waits in the outbox, oldest first, three tries each: a script that sends but reports an
+    error must not text someone all day. Returns the count sent."""
+    sent = 0
+    try:
+        names = sorted(n for n in os.listdir(OUTBOX) if n.endswith(".txt"))
+    except OSError:
+        return 0
+    for n in names:
+        p = os.path.join(OUTBOX, n)
+        try:
+            with open(p) as f:
+                text = f.read()
+            _notify_send(text)
+            os.remove(p)
+            sent += 1
+        except Exception as e:
+            tries = n.count("+") + 1
+            log(f"outbox: {n} could not be sent ({e}), try {tries} of {OUTBOX_TRIES}")
+            if tries >= OUTBOX_TRIES or isinstance(e, NotifyTimeout):
+                os.remove(p)
+            else:
+                os.replace(p, p[:-4] + "+.txt")
+            break
+    if sent:
+        log(f"outbox: sent {sent} waiting text(s)")
+    return sent
+
+
+def dm_text(label, happened, did, waiting, where, next_step="", note="", phone=None):
     """The notice the owner gets: four short lines, always in this order, plus a 'Suggested next'
     line before the last when there is one (the owner, 2026-11-20: never just 'there's a reply')."""
     def one(t):
@@ -653,7 +816,8 @@ def dm_text(label, happened, did, waiting, where, next_step="", note=""):
         lines.append(f"Suggested next: {one(next_step)}")
     if note and str(note).strip():
         lines.append(one(note))
-    return "\n".join(lines + [one(where)])
+    return with_phone("\n".join(lines + [one(where)]),
+                      phone or phone_derive(label, happened, did, waiting, next_step), label)
 
 
 def cmd_notify(a, dm=None):
@@ -682,13 +846,16 @@ def cmd_notify(a, dm=None):
             if firing:
                 w["phone_attempted"] = now()
                 save(w)
-        tell_owner(w, dm, text, firing=firing)
+        sent = tell_owner(w, dm, text, firing=firing) or {}
     except NoAlertKey:
         print(no_notice_line(w.get("pickup_file") or "this session"))
         return 0
     except Exception as e:
         print(f"NOTICE NOT SENT  {e}. The watch itself is fine.")
         return 1
+    if isinstance(sent, dict) and sent.get("ts") == "outbox":
+        print(f"QUEUED the text about watch {a.id}: this app may not control Messages, so the always-on job sends it within about 5 minutes.")
+        return 0
     print(f"NOTIFIED the owner about watch {a.id}")
     return 0
 
@@ -1098,15 +1265,36 @@ def notify_cmd(text):
     """A Mac with no Slack set up (the MacBook Air) names its own way to reach the owner in
     config.json, "notify_cmd": an argv (absolute path first) that gets the text as its last
     argument, e.g. a script that iMessages them. Returns a result like a Slack post's."""
+    if not custom_is_phone(config()):
+        _notify_send(text)
+        return {"ts": "notify_cmd"}
+    phone = phone_of(text)
+    try:
+        _notify_send(phone)
+    except NotifyTimeout:
+        raise
+    except S.SourceError as e:
+        outbox_add(phone)
+        log(f"notify_cmd failed ({e}); queued for the always-on job")
+        return {"ts": "outbox"}
+    return {"ts": "notify_cmd"}
+
+
+class NotifyTimeout(S.SourceError):
+    """The script ran out of time, so the message may have gone out: never sent again."""
+
+
+def _notify_send(text):
     argv = config().get("notify_cmd") or []
     try:
         r = subprocess.run(list(argv) + [text[:1500]], capture_output=True, text=True, timeout=60,
                            stdin=subprocess.DEVNULL, env=dict(os.environ, PATH=clean_env()["PATH"]))
+    except subprocess.TimeoutExpired as e:
+        raise NotifyTimeout(f"notify_cmd failed to run: {e!r}")
     except (OSError, subprocess.SubprocessError) as e:
         raise S.SourceError(f"notify_cmd failed to run: {e!r}")
     if r.returncode != 0:
         raise S.SourceError(f"notify_cmd exited {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
-    return {"ts": "notify_cmd"}
 
 
 PHONE_BROKEN = os.path.join(HOME, "phone-alert-broken")
@@ -1120,7 +1308,7 @@ def phone_send(text):
     argv = config().get("phone_cmd") or []
     if not argv:
         return False
-    plain = re.sub(r"\*([^*\n]+)\*", r"\1", text)[:1500]   # Slack bold marks read as noise in a text
+    plain = phone_of(text)[:1500]   # three plain lines; Slack marks and raw dumps never reach a phone
     err = ""
     try:
         r = subprocess.run(list(argv) + [plain], capture_output=True, text=True, timeout=60,
@@ -1466,7 +1654,11 @@ def pickup_prompt(w, connectors=False):
         "</change>",
         "",
         "Write a short plain-language note for the owner with exactly these headings:",
-        "What changed / What it means for this work / Proposed next steps / Needs your OK / Could not check.",
+        "What changed / What it means for this work / Proposed next steps / Needs your OK / Could not check / Phone text.",
+        "Phone text is what the owner reads first, on a phone: at most 3 short lines, plain words, no codes, ids,",
+        "file names or markdown. Line 1: what happened and to whom. Line 2: where things stand now (read the",
+        "whole current state, not only the change). Line 3: the one thing for the owner to do, or \"Nothing needed",
+        "from you.\" Example: Acme: Sam approved the gate quote. / The install date is still open. / Needs you: pick a day.",
         "Under Proposed next steps, mark each step either 'the card already approves this (internal work)'",
         "or 'needs your yes'. Anything that sends, posts or writes to a system always needs their yes.",
         "Follow the card's 'When it fires' part if it has one. For a comment or reply, read the whole thread (the",
@@ -1645,7 +1837,7 @@ def _pickup_once(w, exe, connectors, timeout=PICKUP_TIMEOUT):
     return True, out["result"].strip()
 
 
-WRITEUP_HEADINGS = ("what changed", "what it means for this work", "proposed next steps", "needs your ok",
+WRITEUP_HEADINGS = ("phone text", "what changed", "what it means for this work", "proposed next steps", "needs your ok",
                     "could not check")
 
 
@@ -1863,6 +2055,7 @@ def cmd_pickup(a, dm=None, runner=None):
     else:
         text = dm_text(label, "; ".join(changes[:8]) or "it changed.",
                        f"No write-up was made ({body[:150]}).{fire}", "a look at what changed", where, note=gap_line(w))
+    text = with_phone(text, pickup_phone_text(w, label, changes, body, ok), label)
     latest = load(a.id)
     latest.update({k: w[k] for k in ("pickup_session", "pickup_cost") if k in w})
     latest.update(pickup_file=path, pickup_ok=ok, changes=changes)
@@ -2204,12 +2397,12 @@ def cmd_report(a, dm=None):
         return 0
     label = w.get("label") or w["what"]
     text = dm_text(label, owed.get("happened") or "it fired.", "The session that owns it has looked.", needs,
-                   session_place(w))
+                   session_place(w), phone=f"{phone_clean(label)}\nNeeds you: {needs}")
     if dm is None:
         # The always-on job can reach the Keychain even when macOS refuses this session access.
         with watch_lock(a.id):
             latest = load(a.id)
-            latest["await_report"] = dict(owed or {"at": now()}, text=text)
+            latest["await_report"] = dict(owed or {"at": now()}, text=text, phone=text.phone)
             save(latest)
         started = False
         for _ in range(5):                       # a run already under way may have passed this watch: ask again
@@ -2262,7 +2455,8 @@ def tell_or_keep(w, dm, owed, text):
             tries = int(owed.get("tries") or 0) + 1
             latest["last_error"] = err
             if tries < 12:                       # about an hour of sweeps, then the panel is the only record
-                latest["await_report"] = dict(owed or {"at": now()}, tries=tries, text=text)
+                latest["await_report"] = dict(owed or {"at": now()}, tries=tries, text=text,
+                                              phone=getattr(text, "phone", ""))
             else:
                 latest.pop("await_report", None)
         save(latest)
@@ -2309,7 +2503,7 @@ def check_report(w, dm):
             save(latest)
         return
     if owed.get("text"):                         # a notice that failed to go out
-        tell_or_keep(w, dm, owed, owed["text"])
+        tell_or_keep(w, dm, owed, with_phone(owed["text"], owed.get("phone"), label))
         return
     if age < REPORT_GRACE:
         return
@@ -2322,7 +2516,8 @@ def check_report(w, dm):
                state, "The session it woke has not reported back after an hour.")
     log(f"watch {w['id']}: no report from the woken session (state {state}); telling the person")
     tell_or_keep(w, dm, owed, dm_text(label, owed.get("happened") or "it fired.", did,
-                                      "a look at that session", session_place(w)))
+                                      "a look at that session", session_place(w),
+                                      phone=f"{phone_clean(label)}\n{did}\nNeeds you: open that session."))
 
 
 def orca_chat_wake(w, o, pickup_path, followup=False):
@@ -2612,6 +2807,10 @@ def cmd_sweep(a, dm=None, launcher=None, alert=None):
         except Exception:
             counts["errors"] += 1
             log(f"watch {w.get('id')}: sweep error\n" + traceback.format_exc())
+    try:
+        outbox_drain()
+    except Exception:
+        log("outbox error\n" + traceback.format_exc())
     log("sweep " + " ".join(f"{k}={v}" for k, v in counts.items()))
     ping_health(counts["errors"] == 0)
     print(json.dumps(counts))

@@ -38,7 +38,7 @@ Changes save by themselves. If something can't be saved, the bar at the bottom n
 | **Panel only** | Nothing, unless a watch stops working |
 | **Text when it fires** | A text for that one watch. Only on a watch, never as a default |
 
-Texts go through Messages on this Mac, or a script of your own under **Advanced alerts**. Follow-ups, reports and endings never text.
+Texts go through Messages on this Mac, or a script of your own under **Advanced alerts**. Follow-ups, reports and endings never text. A text is at most three short plain lines: what happened, where things stand, and what you need to do.
 
 ## Commands
 
@@ -75,6 +75,7 @@ These go in `config.json` in the watch folder:
 | --- | --- |
 | `"orca_autostart": false` | Don't open Orca to wake a chat |
 | `"orca_wait_minutes": 20` | How long to wait for Orca before making a write-up |
+| `"phone_translators": [{"match": "text in the command", "cmd": ["/path/to/script"]}]` | For script watches: your script reads the change as JSON and prints the text to send |
 | `"gap_minutes": 20` | How long a silence counts as downtime. It can only be raised above 20 |
 
 ## How it works

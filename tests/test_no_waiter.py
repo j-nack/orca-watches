@@ -78,7 +78,8 @@ class NoWaiterTests(Base):
         with patch.object(watch, "now", lambda: clock["t"]), patch.object(watch.time, "sleep", sleep):
             code, out = self.start()
         w = watch.all_watches()[0]
-        self.assertEqual((code, sum(slept)), (0, 6600))
+        self.assertEqual(code, 0)
+        self.assertAlmostEqual(sum(slept), 6600, delta=30)      # the start also reads the real clock
         self.assertIn("Do not restart it", out)
         self.assertEqual((w["status"], w["waiter_pid"]), ("open", 0))
 
