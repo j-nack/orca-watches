@@ -3,6 +3,7 @@
 //
 // Run: node tests/panel-layout.mjs            (about 3 minutes; needs Node 22+ and Google Chrome, or set CHROME_BIN)
 //      WIDTHS=255 SHOTS=255 OUT=/some/dir node tests/panel-layout.mjs   (one width, with screenshots)
+//      ONLY='^setup' node tests/panel-layout.mjs   (only the views whose name matches)
 import { spawn } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -42,7 +43,22 @@ const settings = t => [act('open-settings'), click('[data-settings-tab="' + t + 
 const detail = [click('[data-open-id="wx0"]')]
 const group = v => `(() => { const e = document.getElementById('filter-group'); e.value = '${v}'; e.dispatchEvent(new Event('change', { bubbles: true })) })()`
 const board = "(() => { const d = window.__rows; d[0].bot = 'b1'; d[0].botFolder = 'f1'; d[1].bot = 'b2'; d[1].repo = 'A bot with quite a long name for a narrow panel'; window.__on['watches.changed']({ rows: d, repos: [], botFolders: [{ id: 'f1', name: 'Operations and everything else that belongs with it' }], iconOverrides: {}, enabledTools: [], readAt: 2, error: '' }) })()"
-const states = {
+const send = (o, rows) => `window.__on['watches.changed']({ rows: ${rows || '[]'}, repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 3, error: '', watcher: { state: 'on', outdated: false }, needsTools: false, connected: '', guide: '/Users/someone/.watch/bin/INSTRUCTIONS.md', summariesOff: false, ...${JSON.stringify(o)} })`
+// One watch, opened, in the given state.
+const one = o => [send({}, `[{ ...window.__rows[3], needs: '', ...${JSON.stringify(o)} }]`), click('[data-tab="' + (o.bucket || 'changed') + '"]'), click('[data-open-id="cx0"]')]
+const needs = 'Approve the draft reply to Pat Rivers about the countersigned Riverside amendment before Friday'
+const states = Object.fromEntries(Object.entries({
+  'setup': [send({ watcher: { state: 'none', outdated: false } })],
+  'setup-apple-tools': [send({ watcher: { state: 'none', outdated: false }, needsTools: true })],
+  'setup-done': [send({ connected: 'someone.with.a.very.long.name@example-corporation.com' })],
+  'list-unread': [send({ error: 'Could not read your watches.' })],
+  'list-needs': [send({}, `window.__rows.map((r, i) => i === 3 || i === 4 ? { ...r, needs: ${JSON.stringify(needs)}, outcome: 'needs' } : r)`)],
+  'list-watcher-off': [send({ watcher: { state: 'off', outdated: false } }, 'window.__rows')],
+  'list-watcher-outdated': [send({ watcher: { state: 'on', outdated: true } }, 'window.__rows')],
+  'detail-needs': one({ needs, outcome: 'needs' }).filter((_, i) => i !== 1),
+  'detail-unchecked': one({ bucket: 'ended', status: 'expired', outcome: 'unchecked', lastOk: 1700000000, source: 'github' }),
+  'detail-cannot-read': [...one({ bucket: 'waiting', status: 'open', fails: 9, lastError: 'HTTP 401 from https://api.example.com/a/very/long/path/without/any/spaces: Bad credentials' }), "document.querySelectorAll('details.drawer').forEach(d => d.open = true)"],
+  'detail-not-woken': one({ outcome: 'written', wakeFailed: 'The chat was busy for 30 minutes' }),
   'list': [], 'list-changed': [click('[data-tab="changed"]')], 'list-ended': [click('[data-tab="ended"]')],
   'list-customize': [act('toggle-display-menu')], 'list-compact': [act('toggle-display-menu'), "(() => { const e = document.getElementById('display-density'); e.value = 'compact'; e.dispatchEvent(new Event('change', { bubbles: true })) })()"], 'list-filters': [act('toggle-filters')],
   'list-search-focused': ["document.getElementById('search-input').focus()"],
@@ -59,6 +75,8 @@ const states = {
   'settings-sources-open': [...settings('sources'), "document.querySelectorAll('.tool-expand-btn').forEach((b, i) => { document.querySelectorAll('.tool-expand-btn')[i]?.click() })"],
   'settings-hidden': [...settings('sources'), "document.querySelectorAll('[data-action=toggle-hidden-tools]').forEach(b => b.click())"],
   'settings-add-inbox': [...settings('sources'), "document.querySelector('.tool-expand-btn')?.click()", act('open-add-inbox')],
+  'settings-add-inbox-work': [...settings('sources'), "document.querySelector('.tool-expand-btn')?.click()", act('open-add-inbox'), "(() => { const e = document.getElementById('mail-address'); e.value = 'someone@a-long-company-name.example'; e.dispatchEvent(new Event('input', { bubbles: true })) })()"],
+  'settings-damaged': ["window.__settings = { damagedConfig: '/Users/someone/.watch/config.json' }", ...settings('sources')],
   'settings-mail-accounts': [...settings('sources'), "document.querySelector('.tool-expand-btn')?.click()", act('open-add-inbox'), "(() => { const e = document.getElementById('mail-via'); e.value = 'apple-mail'; e.dispatchEvent(new Event('change', { bubbles: true })) })()", act('find-mail-accounts')],
   'settings-add-key': [...settings('sources'), act('toggle-add-tool')],
   'settings-icon-picker': [...settings('sources'), click('[data-open-icon-picker="gmail"]')],
@@ -73,7 +91,7 @@ const states = {
   'settings-abbr-import': [...settings('display'), act('open-abbr-modal'), act('toggle-abbr-import')],
   'settings-system': settings('system'),
   'settings-system-report': [...settings('system'), act('check-sources')],
-}
+}).filter(([k]) => !process.env.ONLY || new RegExp(process.env.ONLY).test(k)))
 const detect = `(() => {
   const issues = [], W = document.documentElement.clientWidth
   const name = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).join('.') : '')
