@@ -2856,6 +2856,11 @@ def fired_at(w):
     return None
 
 
+def took_over(w):
+    """A chat has it: woken, or told and already answering while Orca's confirmation is still awaited."""
+    return bool(w.get("woke_orca") or w.get("await_report") or w.get("report"))
+
+
 def outcome(w):
     """What became of a watch, in one word the panel turns into a badge; '' while it is simply waiting."""
     status, report = w["status"], w.get("report") or {}
@@ -2866,7 +2871,7 @@ def outcome(w):
         return "waiting_chat" if waiting else "writing"
     if status == "expired" and w.get("fails"):
         return "unchecked"
-    if not w.get("woke_orca"):
+    if not took_over(w):
         return {True: "written", False: "unwritten"}.get(w.get("pickup_ok"), "") if status == "picked_up" else ""
     if report:
         return "handled"
@@ -2888,7 +2893,7 @@ def dashboard_row(w):
             "fails": w.get("fails", 0), "alert": alert_level(w), "alert_own": w.get("alert") in ALERT_LEVELS,
             "silent": silent(w), "needs": (w.get("report") or {}).get("needs", ""),
             "report_at": (w.get("report") or {}).get("at"), "outcome": outcome(w), "last_ok": w.get("last_ok"),
-            "wake_failed": "" if w.get("woke_orca") or w["status"] != "picked_up" else w.get("orca_wake_failed", ""), "session": valid_host_session(
+            "wake_failed": "" if took_over(w) or w["status"] != "picked_up" else w.get("orca_wake_failed", ""), "session": valid_host_session(
                 w["host_session"] if "host_session" in w else w.get("host_session_id"))}  # watches from before 5d925d3
 
 

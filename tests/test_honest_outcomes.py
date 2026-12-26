@@ -235,6 +235,16 @@ class HonestOutcomeTests(base.NoWaiterTests):
             self.assertEqual(code, 1)
             self.assertIn("FAIL  ClickUp", out)
 
+    def test_a_chat_that_answers_before_orca_confirms_the_wake_already_counts(self):
+        """Orca is watched for some seconds after it takes the message; the chat may report meanwhile."""
+        w = dict(self.record, status="picked_up", pickup_ok=False, orca_wake_failed="the chat is busy", session_told=5)
+        for extra, word in (({"await_report": {"at": 6}}, "chat"), ({"report": {"at": 6, "needs": ""}}, "handled")):
+            w = dict({k: v for k, v in w.items() if k != "await_report"}, **extra)
+            self.assertEqual(watch.outcome(w), word)
+            self.assertEqual(watch.dashboard_row(w)["wake_failed"], "")
+        w = dict(self.record, status="picked_up", pickup_ok=True, orca_wake_failed="the chat is busy")
+        self.assertEqual((watch.outcome(w), watch.dashboard_row(w)["wake_failed"]), ("written", "the chat is busy"))
+
     def test_a_default_address_with_no_google_sign_in_is_not_a_failure(self):
         with patch.object(S, "default_google", return_value="ann@example.com"), \
                 patch.object(S, "read_env_value", return_value=""), patch.object(S, "google_logins", return_value={}), \
