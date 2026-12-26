@@ -196,42 +196,39 @@ test('a damaged settings file is never overwritten, and Settings says where it i
 const needing = (over: Record<string, unknown> = {}) => FIXTURE_ROWS.map(r => (r.id === 'd4e5f6a7'
   ? { ...r, needs: 'Approve the reply to Pat', report_at: 1000, outcome: 'needs', last_ok: 900, wake_failed: '', ...over } : r))
 
-test('rows carry what became of the watch, and Done lasts until the chat asks again', async () => {
-  const m = mac({ job: LABEL, rows: needing() })
+test('rows carry what became of the watch, and what a chat asked never becomes a to-do in the status bar', async () => {
+  mac({ job: LABEL, rows: needing() })
   const w = await mountWorker(main, { host: host() })
-  const row = async () => (await w.request('watches.list', { fresh: true })).rows.find(r => r.id === 'd4e5f6a7')!
-  const r = await row()
-  assert.deepEqual([r.outcome, r.reportAt, r.lastOk, r.done], ['needs', 1000, 900, false])
-  assert.equal(barText(w), '1 needs you · 3 waiting')
-
-  assert.equal((await w.request('watches.markDone', { id: 'd4e5f6a7' })).ok, true)
-  assert.equal((await row()).done, true)
+  const r = (await w.request('watches.list', { fresh: true })).rows.find(x => x.id === 'd4e5f6a7')!
+  assert.deepEqual([r.outcome, r.needs, r.reportAt, r.lastOk], ['needs', 'Approve the reply to Pat', 1000, 900])
   assert.match(barText(w), /^3 waiting/)
-
-  m.state.rows = needing({ report_at: 2000 })
-  assert.equal((await row()).done, false)
-  assert.equal((await w.request('watches.markDone', { id: 'a1b2c3d4' })).ok, false) // nothing to finish there
+  assert.ok(!/need/i.test(JSON.stringify(w.host.callsOf('statusBar.update').at(-1))))
   await w.deactivate()
 })
 
-test('hidden watches do not count as needing the person, and compact stays short', async () => {
-  mac({ job: LABEL, rows: needing() })
-  let w = await mountWorker(main, { host: host({ panelSettings: { statusBarFormat: 'compact' } }) })
-  await w.request('watches.list', { fresh: true })
-  assert.equal(barText(w), '1 needs you · 3')
-  await w.deactivate()
-  mac({ job: LABEL, rows: needing() })
-  w = await mountWorker(main, { host: host({ hidden: ['d4e5f6a7'] }) })
-  await w.request('watches.list', { fresh: true })
-  assert.match(barText(w), /^3 waiting/)
+test('write-up choices: nothing chosen, off, and a command of your own all load and save as they are', async () => {
+  const m = mac({ job: LABEL })
+  const w = await mountWorker(main, { host: host() })
+  const read = async () => { const e = (await w.request('watches.getSettings', {})).engineConfig; return [e.pickupModel, e.pickupCommand, e.pickupBackupModel, e.pickupBackupCommand] }
+  assert.deepEqual(await read(), ['', '', 'none', ''])
+  const save = (o: object) => w.request('watches.saveEngineConfig', o)
+  assert.equal((await save({ pickupModel: 'custom', pickupCommand: '["my-model","--stdin"]', pickupBackupModel: 'antigravity:gemini-4-neon' })).ok, true)
+  assert.deepEqual([m.config().pickup_model, m.config().pickup_command, m.config().pickup_backup_model], ['custom', ['my-model', '--stdin'], 'antigravity:gemini-4-neon'])
+  assert.deepEqual(await read(), ['custom', '["my-model","--stdin"]', 'antigravity:gemini-4-neon', ''])
+  assert.equal((await save({ pickupBackupCommand: 'not json' })).ok, false)
+  await save({ pickupModel: 'off' })
+  assert.equal((await read())[0], 'off')
+  await save({ pickupModel: '' })
+  assert.equal('pickup_model' in m.config(), false)
   await w.deactivate()
 })
 
-test('write-up menus never load a saved choice that cannot write', async () => {
-  mac({ job: LABEL, files: { [CONFIG]: JSON.stringify({ pickup_model: 'custom', pickup_backup_model: 'off' }) } })
+test('someone without a Google sign-in is shown no Google sources and no account to choose', async () => {
+  mac({ job: LABEL })
   const w = await mountWorker(main, { host: host() })
-  const e = (await w.request('watches.getSettings', {})).engineConfig
-  assert.deepEqual([e.pickupModel, e.pickupBackupModel], ['sonnet', 'none'])
+  const st = await w.request('watches.getSettings', {})
+  assert.deepEqual(st.tools.filter(t => /google/i.test(t.name + t.statusNote)), [])
+  assert.deepEqual(st.googleAccounts, [])
   await w.deactivate()
 })
 
@@ -322,21 +319,5 @@ test("a connector's key can be replaced without removing the connector", async (
   const w = await mountWorker(main, { host: host({ customApiTools: [tool] }) })
   const o = await w.request('watches.setupKey', { keyName: 'LINEAR_API_KEY', secret: 'example-new-value' })
   assert.equal(o.ok, true, o.message)
-  await w.deactivate()
-})
-
-test('with an older watcher, Done still ends only the request it was clicked on', async () => {
-  const record = (at: number) => JSON.stringify({ report: { at, needs: 'x' } })
-  const file = `${HOME}/watches/d4e5f6a7.json`
-  const m = mac({ job: LABEL, rows: needing({ report_at: undefined }), files: { [file]: record(1000) } })
-  const w = await mountWorker(main, { host: host() })
-  const done = async () => (await w.request('watches.list', { fresh: true })).rows.find(r => r.id === 'd4e5f6a7')!.done
-  await done()
-  await w.request('watches.markDone', { id: 'd4e5f6a7' })
-  assert.equal(await done(), true)
-  m.state.rows = needing({ report_at: 1000 })       // the watcher is updated: still the same request
-  assert.equal(await done(), true)
-  m.state.rows = needing({ report_at: undefined }); m.files[file] = record(2000)
-  assert.equal(await done(), false)
   await w.deactivate()
 })

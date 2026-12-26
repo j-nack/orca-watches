@@ -5,16 +5,16 @@ Your agent asked someone a question, and now it has to wait. Watches does the wa
 Mac only. Checking happens on your Mac, so it pauses while the Mac is asleep or off, and catches up afterwards.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.13.1-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.13.1)
+[![Version](https://img.shields.io/badge/version-0.14.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.14.0)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
 <p align="center">
-  <img src="docs/watches-list.png" width="32%" alt="The list: a watch that needs you on top, then pinned watches, then bots by folder" />
+  <img src="docs/watches-list.png" width="32%" alt="The list: pinned watches first, then bots by folder" />
   <img src="docs/watches-detail.png" width="32%" alt="One watch: what it waits for, what happens then, and how it tells you" />
   <img src="docs/watches-setup.png" width="32%" alt="The first-run steps: turn on the background watcher, connect something, ask an agent" />
 </p>
-<p align="center"><sub>The list (grouped by bot folder), one watch, and the first-run steps. Watches 0.13.1 with example data.</sub></p>
+<p align="center"><sub>The list (grouped by bot folder), one watch, and the first-run steps. Watches 0.14.0 with example data.</sub></p>
 
 ## What you need
 
@@ -22,13 +22,13 @@ Mac only. Checking happens on your Mac, so it pauses while the Mac is asleep or 
 | --- | --- |
 | **macOS and Orca 1.4.291 or newer** | |
 | **Python 3.9 or newer** | Comes with Apple's free Command Line Tools. If they are missing, the panel offers to get them from Apple. |
-| **Claude Code or Codex** (recommended) | Writes the short summaries and write-ups. Claude is the default; choose in **Models**. Watching works without either. |
+| **An AI agent or model** (recommended) | Writes the short summaries and write-ups: Claude, Codex, Antigravity, Gemini, OpenCode, Grok, Pi, a model running on your Mac, or your own command. Choose in **Models**. Watching works without any. |
 | **GitHub CLI** (optional) | Only for watching GitHub. Sign in once with `gh auth login`. |
 
 ## Install
 
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
-2. Paste `https://github.com/j-nack/orca-watches#v0.13.1`.
+2. Paste `https://github.com/j-nack/orca-watches#v0.14.0`.
 3. Review the access it asks for, and approve it. [What it reads and why](#privacy-and-security).
 
 To update later, open **Settings → Plugins → Watches → Update** in Orca, or run `orca plugin update j-nack.watches`. If the panel then says "Watches was updated", click **Update watcher**.
@@ -54,9 +54,9 @@ If you installed Watches long ago, your folder may be `~/.claude/watch` instead 
 
 - **Started in an Orca chat:** the chat is woken and carries on with the card. If it is in the middle of something, Watches tries again every 5 minutes for up to an hour. If it is waiting for an answer from you, it tries for 20 minutes.
 - **Started in an Orca terminal:** the agent can catch the change itself for about the first two hours. After that, a terminal can't be woken.
-- **Nobody could take it:** Claude or Codex writes a short note on what changed and what to do next, and you get a notice. Open the watch and read **Write-up**.
+- **Nobody could take it:** the model you chose writes a short note on what changed and what to do next, and you get a notice. Open the watch and read **Write-up**.
 
-If the chat needs something from you, the watch moves to **Needs you** at the top of the list until you click **Done**. Everything else that fired is under **Changed** for 7 days, with what became of it: *Handled by the chat*, *Write-up ready*, *No word from the chat*.
+Everything that fired is under **Changed** for 7 days, with what became of it: *Handled by the chat*, *Chat asked you something*, *Write-up ready*, *No word from the chat*.
 
 By default you hear about it only **when needed**: the chat needs you, stops without finishing, or can't be reached.
 
@@ -98,7 +98,7 @@ Texts are off unless you set up **Text messages** in **Alerts** and also choose 
 | --- | --- |
 | **A source says "Needs setup"** | Watches settings → **Watcher** → **Check my sources**, then fix what the report names. |
 | **An inbox won't add** | Use an app password, not your normal password. Outlook and Microsoft 365 need **Mail app**, with Mail open. |
-| **Summaries are missing** | Watches settings → **Models**: choose a model you have, or **Off**. |
+| **Summaries are missing** | Watches settings → **Models**: choose a model you have, or **Off**. An agent has to be signed in before Watches can use it. |
 | **"Your settings file is damaged"** | Watches won't overwrite it. Ask an agent to repair the file named in the message. |
 | **You want to know if checking stops** | Watches settings → **Alerts** → **Tell me if checking stops**. |
 | **Watches pause after a Mac restart** | Log in: nothing can run while the Mac waits at its unlock screen. More in the [reference](docs/reference.md#restarts-and-downtime). |
@@ -106,8 +106,12 @@ Texts are off unless you set up **Text messages** in **Alerts** and also choose 
 ## Privacy and security
 
 - **No telemetry and no server of ours.** Watches talks only to the sources and notice services you set up, the AI model you choose, and Orca. To list models running on this Mac, it asks `127.0.0.1` (ports 11434, 1234, 8080 and any local port set up in Pi).
-- **Where your watch data goes.** Records, cards, logs and the settings backup stay in `~/.watch` (or the older `~/.claude/watch`). Two features send text to an AI model. **Summaries** send the watch's label, what it waits for, the email subject, what changed, part of the write-up, and your Mac account name so it can say "you". Email addresses, phone numbers and links are removed first. **Write-ups** send the watch card and the change. Both use Claude by default. Change either in **Models**, where summaries can also be turned off or run on a model on this Mac.
-- **Write-ups can only read.** They are made by Claude with a fixed list of reading tools, or by Codex in its read-only sandbox. No other agent is used for them.
+- **Where your watch data goes.** Records, cards, logs and the settings backup stay in `~/.watch` (or the older `~/.claude/watch`). Two features send text to an AI model. **Summaries** send the watch's label, what it waits for, the email subject, what changed, part of the write-up, and your Mac account name so it can say "you". Email addresses, phone numbers and links are removed first. **Write-ups** send the watch card and the change. Until you choose, both use Claude if it is installed, or the first other agent found. In **Models** you can pick another, use a model that runs on your Mac so nothing leaves it, or turn either off.
+- **The model that writes can't act.** What it reads came from outside, so it is kept from changing or sending anything, each time by the agent's own documented option:
+  - **Claude** gets a fixed list of reading tools, and **Codex** its read-only sandbox. For write-ups these two may also read files in the watch's folder.
+  - **Antigravity, OpenCode, Grok and Pi** get only the text, with their tools blocked. **Gemini** runs in its read-only plan mode without connectors. They start in an empty folder.
+  - **A model on your Mac** only sends text back.
+  - **Your own command** runs as you wrote it. Watches can't limit it.
 - **Keys stay in macOS Keychain**, under `orca-watches` (and the older `vaulta-watch` where it exists), or come from environment variables of the same name. No other Keychain item or key file is read. Keys are never written to settings, logs or watch records, and never given to an agent.
 - **One background job, only when you ask.** `com.j-nack.orca-watches` runs `~/.watch/bin/watch.py sweep` every 5 minutes. It is installed or updated only when you click the button, or approve an agent's request to do it. See [Uninstall](#uninstall).
 - **Orca is reached only through its public CLI and plugin API.** Watches never uses Orca's private runtime connection and never passes a flag that skips permission prompts.
@@ -117,7 +121,7 @@ Texts are off unless you set up **Text messages** in **Alerts** and also choose 
   | --- | --- |
   | `~/.config/workspace-mcp/credentials/`, `~/.google_workspace_mcp/credentials/` | Google sign-ins you already saved, for Gmail, Sheets, Drive and Chat watches |
   | `~/.claude.json`, and `.mcp.json` in a watch's folder | Which local MCP servers exist and how to start them (command and settings), for watches that use one. A server in `.mcp.json` is started only if you approved it in Claude Code |
-  | The folder a watch was started in | When no chat takes a change, the model writing the note may read files there, and Claude also reads that folder's `.claude` settings |
+  | The folder a watch was started in | When no chat takes a change, Claude or Codex may read files there for the note, and Claude also reads that folder's `.claude` settings |
   | `~/.gemini/.env`, `~/.gemini/settings.json`, `~/.gemini/oauth_creds.json` | Only whether Gemini CLI is signed in, to offer its models |
   | `~/.config/opencode/opencode.json` | Which OpenRouter models you set up |
   | `~/.pi/agent/models.json` | Local model servers set up in Pi |
@@ -148,7 +152,6 @@ rm ~/Library/LaunchAgents/com.j-nack.orca-watches.plist
 - **Update the background watcher.** Click **Update watcher** in the panel. This moves it to its new name, removes the old job (`com.orca.watches` or `com.vaulta.watch`), and replaces local changes to its code.
 - **Save some keys again.** Keys now come only from Watches' own Keychain items or environment variables. A key kept in `~/.claude/secrets.env`, or a Slack token in the Keychain item `slack` / `alert-bot`, is no longer read.
 - **Terminal sessions no longer reopen by themselves.** You get the write-up and the notice, and **Open session** brings the session back. Chats are still woken.
-- **Write-ups are made only by Claude or Codex.** If you had chosen another agent, Watches uses Claude.
 
 ## More
 

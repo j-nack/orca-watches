@@ -181,21 +181,7 @@ class HonestOutcomeTests(base.NoWaiterTests):
             self.assertIn(f"`## {h}`", text)
         self.assertEqual(watch.check_card("\n".join(f"## {h}\nx" for h in watch.CARD_HEADINGS)), [])
 
-    # ---- 14: write-up models and Slack ids
-    def test_only_agents_held_to_read_only_write_up(self):
-        for spec, why in (("gemini:gemini-3-pro", "read-only"), ("opencode:x/y", "read-only"), ("grok:g", "read-only")):
-            with patch.object(watch.subprocess, "run", side_effect=AssertionError("must not run")):
-                ok, text = watch._run_pickup_spec(dict(self.record), spec)
-            self.assertFalse(ok)
-            self.assertIn(why, text)
-
-    def test_custom_and_off_were_never_models(self):
-        for saved in ("custom", "off", "none", ""):
-            watch.save_config({"pickup_model": saved})
-            with patch.object(watch, "_run_pickup_spec", return_value=(True, "x")) as run:
-                watch.run_pickup_claude(dict(self.record))
-            self.assertEqual(run.call_args.args[1], "sonnet", saved)
-
+    # ---- 14: Slack ids
     def test_either_slack_id_serves_both_kinds_of_notice(self):
         for cfg, dest in (({"alerts_channel": "C1"}, "C1"), ({"slack_dm_user": "U1"}, "U1")):
             watch.save_config(dict(cfg, macos_notify=False))

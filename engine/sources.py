@@ -1,5 +1,5 @@
 """The ten things a watch can wait on (eight tools, any read-only command, and a read-only tool of any
-connector that runs on this Mac: mcp_source.py). Every source has the same shape:
+connector that runs on this computer: mcp_source.py). Every source has the same shape:
 
     src = SOURCES[name](target, opts)
     src.probe()                 raise SourceError if the tool cannot be read
@@ -89,7 +89,7 @@ class SourceError(Exception):
 
 
 class NotSetUp(SourceError):
-    """This source has no key or sign-in on this Mac: a state to report, not a fault."""
+    """This source has no key or sign-in on this computer: a state to report, not a fault."""
 
 
 class TruncatedReply(SourceError):
@@ -143,12 +143,12 @@ WRITE_WORDS = ("create", "update", "send", "delete", "post", "modify", "manage",
 
 
 def alert_bot_token():
-    """Alert Bot's token (chat:write, chat:write.customize, groups:history). Never another app's token."""
+    """The person's Slack app token (chat:write, chat:write.customize, groups:history). Never another app's token."""
     return read_env_value("ALERT_BOT_TOKEN")
 
 
 def _curl(url, body, headers, timeout):
-    """Fallback for hosts this Mac's Python (LibreSSL 2.8) cannot reach, such as Quo's
+    """Fallback for hosts this computer's Python (LibreSSL 2.8) cannot reach, such as Quo's
     API (Quo GOTCHAS: TLSV1_ALERT_PROTOCOL_VERSION). Secrets go in on stdin, never argv."""
     import tempfile
     cfg = [f'url = "{url}"', "silent", "show-error", f"max-time = {timeout}", 'write-out = "\\n%{http_code}"']
@@ -275,7 +275,7 @@ def default_google(service=None):
     if len(logins) == 1:
         return next(iter(logins))
     if not logins:
-        raise NotSetUp("no Google sign-in for this is saved on this Mac")
+        raise NotSetUp("no Google sign-in for this is saved on this computer")
     raise SourceError(f"no default_google in {CONFIG}; add the Google login to use when a watch names none")
 
 
@@ -306,7 +306,7 @@ class Source:
 
 # --------------------------------------------------------------------------- Google
 class GoogleLogin:
-    """A saved Google OAuth login on this Mac, used read-only."""
+    """A saved Google OAuth login on this computer, used read-only."""
     _cache = {}
 
     def __init__(self, email_addr, service=None):
@@ -316,7 +316,7 @@ class GoogleLogin:
             if service and self.email in google_logins():
                 raise SourceError(f"the saved Google login for {self.email} does not include "
                                   f"{GOOGLE_SERVICE_NAMES[service]} access; sign in again and allow it")
-            raise NotSetUp(f"cannot read the saved Google login for {self.email}: none is saved on this Mac")
+            raise NotSetUp(f"cannot read the saved Google login for {self.email}: none is saved on this computer")
         try:
             with open(self.path) as f:
                 self.cred = json.load(f)
@@ -421,7 +421,7 @@ def addr(text):
 
 
 class GmailDirect:
-    kind = "saved login on this Mac"
+    kind = "saved login on this computer"
 
     def __init__(self, email_addr):
         self.login = GoogleLogin(email_addr, "gmail")
@@ -500,7 +500,7 @@ class ComposioGmail:
         self.email = email_addr
         self.key = read_env_value("COMPOSIO_CONSUMER_KEY")
         if not self.key:
-            raise SourceError(f"{email_addr} is read through Composio, and the Composio key is not saved on this Mac (run watch setup)")
+            raise SourceError(f"{email_addr} is read through Composio, and the Composio key is not saved on this computer (run watch setup)")
         accts = self._account_ids()
         if email_addr not in accts:
             raise SourceError(f"{email_addr} is not connected in the Composio workspace this key opens "
@@ -892,7 +892,7 @@ class ClickUp(Source):
     def h(self):
         tok = read_env_value("CLICKUP_API_TOKEN")
         if not tok:
-            raise NotSetUp("the ClickUp key is not saved on this Mac (add it under Settings > Sources)")
+            raise NotSetUp("the ClickUp key is not saved on this computer (add it under Settings > Sources)")
         return {"Authorization": tok}
 
     def me(self):
@@ -957,7 +957,7 @@ class Cubby(Source):
     def h(self):
         k = read_env_value("CUBBY_READONLY_API_KEY")
         if not k:
-            raise SourceError("the Cubby key is not saved on this Mac (run watch setup)")
+            raise SourceError("the Cubby key is not saved on this computer (run watch setup)")
         return {"Authorization": "Bearer " + k, "Content-Type": "application/json"}
 
     def search(self, what, where):
@@ -1019,7 +1019,7 @@ class Quo(Source):
     def h(self):
         k = read_env_value("QUO_API_KEY")
         if not k:
-            raise SourceError("the Quo key is not saved on this Mac (run watch setup)")
+            raise SourceError("the Quo key is not saved on this computer (run watch setup)")
         return {"Authorization": k}
 
     def inboxes(self):
@@ -1068,7 +1068,7 @@ class Quo(Source):
 
 # --------------------------------------------------------------------------- Slack
 class Slack(Source):
-    """target: channel id, optional thread ts. Read with Alert Bot's token, which has groups:history
+    """target: channel id, optional thread ts. Read with the Slack app's token, which has groups:history
     only: private channels and threads it was added to. Public channels need channels:history, which
     is not approved, so they fail with Slack's own error. The owner's messages and bots are left out
     unless include_own / include_bots."""
@@ -1076,10 +1076,10 @@ class Slack(Source):
 
     def h(self):
         # The owner's own read-only key (WATCH_SLACK_READ_TOKEN) sees every channel, DM and public
-        # channel the owner can; without it, fall back to Alert Bot, which sees only channels it was added to.
+        # channel the owner can; without it, fall back to the app's own token, which sees only channels it was added to.
         tok = read_env_value("WATCH_SLACK_READ_TOKEN") or alert_bot_token()
         if not tok:
-            raise NotSetUp("No Slack key is saved on this Mac. Save one under Settings > Sources > Slack (WATCH_SLACK_READ_TOKEN or ALERT_BOT_TOKEN)")
+            raise NotSetUp("No Slack key is saved on this computer. Save one under Settings > Sources > Slack (WATCH_SLACK_READ_TOKEN or ALERT_BOT_TOKEN)")
         return {"Authorization": "Bearer " + tok}
 
     def what(self):
@@ -1102,9 +1102,9 @@ class Slack(Source):
             if not cursor:
                 break
         if not d.get("ok"):
-            hint = {"not_in_channel": " (add the Alert Bot app to that channel)",
-                    "channel_not_found": " (add the Alert Bot app to that channel; public channels and direct messages cannot be read)",
-                    "missing_scope": " (Alert Bot reads private channels only; public channels need channels:history, not approved)",
+            hint = {"not_in_channel": " (add your Slack app to that channel)",
+                    "channel_not_found": " (add your Slack app to that channel; public channels and direct messages cannot be read)",
+                    "missing_scope": " (your Slack app needs the channels:history permission to read public channels)",
                     }.get(d.get("error"), "")
             raise SourceError(f"Slack refused reading {t['channel']}: {d.get('error')}{hint}")
         return {"msgs": {m["ts"]: {"user": m.get("user", ""), "bot": bool(m.get("bot_id") or m.get("subtype") == "bot_message"),
@@ -1133,7 +1133,7 @@ CHAT = "https://chat.googleapis.com/v1"
 
 
 CHAT_ID = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
-CHAT_SKEW = 600                    # seconds this Mac's clock may run ahead of Google's without missing a reply
+CHAT_SKEW = 600                    # seconds this computer's clock may run ahead of Google's without missing a reply
 
 
 def chat_id(value, kind, space=""):
@@ -1236,14 +1236,14 @@ def gh_api(path):
     The token stays inside the CLI; this process only ever sees the JSON answer."""
     exe = gh_bin()
     if not exe:
-        raise SourceError("GitHub CLI (gh) is not installed on this Mac; install it and run gh auth login")
+        raise SourceError("GitHub CLI (gh) is not installed on this computer; install it and run gh auth login")
     env = dict(os.environ, PATH=":".join([os.path.expanduser("~/.local/bin"), "/opt/homebrew/bin",
                                            "/usr/local/bin", "/usr/bin", "/bin"]))
     try:
         r = subprocess.run([exe, "api", "-X", "GET", path], capture_output=True, text=True, timeout=GH_TIMEOUT,
                            stdin=subprocess.DEVNULL, env=env)
     except FileNotFoundError:
-        raise SourceError("GitHub CLI (gh) is not installed on this Mac; install it and run gh auth login")
+        raise SourceError("GitHub CLI (gh) is not installed on this computer; install it and run gh auth login")
     except (OSError, subprocess.SubprocessError) as e:
         raise SourceError(f"GitHub CLI could not run: {type(e).__name__}")
     if r.returncode != 0:
@@ -1502,7 +1502,7 @@ def _join(base, path):
 
 
 def _curl_get(url, headers):
-    """One GET with curl, for hosts this Mac's Python cannot do TLS with. No redirects are followed
+    """One GET with curl, for hosts this computer's Python cannot do TLS with. No redirects are followed
     (no -L), and the key goes in on stdin, never argv. Returns (status, body)."""
     def q(text):
         return text.replace("\\", "\\\\").replace('"', '\\"')
@@ -1547,7 +1547,7 @@ class Api(Source):
         c = self.conn()
         url = str(c.get("url") or "")
         u = urllib.parse.urlparse(url)
-        local = u.hostname == "127.0.0.1"    # plain http only for a server on this Mac
+        local = u.hostname == "127.0.0.1"    # plain http only for a server on this computer
         if not u.hostname or "@" in u.netloc or not (u.scheme == "https" or (u.scheme == "http" and local)):
             raise SourceError("the connector's address must start with https://")
         path = self.target.get("path")
@@ -1562,7 +1562,7 @@ class Api(Source):
                 raise SourceError(f"{name} belongs to a built-in tool and is not sent to a custom address")
             key = keychain_get(name)
             if not key:
-                raise SourceError(f"the key {name} is not saved on this Mac")
+                raise SourceError(f"the key {name} is not saved on this computer")
             headers[c.get("header") or "Authorization"] = (c.get("prefix") or "") + key
         def refused(code, body):
             text = body[:2000].decode(errors="replace")

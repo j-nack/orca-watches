@@ -31,7 +31,7 @@ const now = Math.floor(Date.now() / 1000)
 const row = (id, o) => ({
   id, label: '', status: 'open', bucket: 'waiting', source: 'command', what: '', waitingFor: '', nextStep: '', onFire: '',
   started: now - 3600, expires: now + 5 * 86400, lastChecked: now - 16 * 60, fired: null, closed: null, nudgeDue: null,
-  cwd: '', lastError: '', fails: 0, alert: 'needed', alertOwn: false, silent: false, needs: '', outcome: '', reportAt: null, done: false, lastOk: null, wakeFailed: '', waiter: false, workspaceId: '', workspaceName: '', repo: 'feature-request-bot', name: '', summary: null,
+  cwd: '', lastError: '', fails: 0, alert: 'needed', alertOwn: false, silent: false, needs: '', outcome: '', reportAt: null, lastOk: null, wakeFailed: '', waiter: false, workspaceId: '', workspaceName: '', repo: 'feature-request-bot', name: '', summary: null,
   sessionIds: ['d93b565a-2ab2-40aa-aa11-111111111111'], agent: 'claude', hasCard: true, hasPickup: false, ...o,
 })
 const rows = [
@@ -53,7 +53,7 @@ const settings = () => ({
   statusBarFormat: 'full',
   iconOverrides: {},
   availableModels: [
-    { value: 'local:11434/llama3.2', label: 'On this Mac · llama3.2', agent: 'local', modelId: '11434/llama3.2', group: 'On this Mac' },
+    { value: 'local:11434/llama3.2', label: 'On this computer · llama3.2', agent: 'local', modelId: '11434/llama3.2', group: 'On this computer' },
     { value: 'claude-sonnet', label: 'Claude Sonnet', agent: 'claude', modelId: 'sonnet', group: 'Claude' },
     { value: 'codex', label: 'GPT-5 Codex', agent: 'codex', modelId: 'codex', group: 'Codex' },
     { value: 'claude:claude-haiku-5-5', label: 'Claude · Haiku 5.5', agent: 'claude', modelId: 'claude-haiku-5-5', group: 'Claude', aliases: ['claude:haiku', 'haiku'] },
@@ -77,11 +77,12 @@ const settings = () => ({
       { id: 'linear:team', label: 'team@example.com', detail: 'Linear', enabled: true },
     ] },
   ],
+  googleAccounts: [],
   detectedClis: { claude: true, codex: false, gemini: false },
   daemon: { installed: true, running: true, job: true, homeDir: '/Users/me/.watch', summary: 'Background watcher running (checks every 5 min)' },
   engineConfig: {
     alertDefault: 'needed', macosNotify: true, slackBotSaved: false, slackReadSaved: false, slackDmUser: '', alertsChannel: '',
-    phoneCmd: '', notifyCmd: '', healthPingUrl: '', ownEmails: 'me@example.com', defaultGoogle: '', orcaWake: true,
+    phoneCmd: '', notifyCmd: '', healthPingUrl: '', ownEmails: 'me@example.com', defaultGoogle: '', orcaWake: true, pickupCommand: '', pickupBackupCommand: '',
     pickupModel: 'claude-sonnet', pickupBackupModel: 'haiku',
   },
   lastScanError: '',
@@ -155,10 +156,10 @@ const driver = String.raw`
       await wait(40)
       ok('Models tab activates', !!document.querySelector('[data-settings-tab="models"].active'))
       const sel = id => document.getElementById(id)
-      ok('Models are grouped by provider, each provider once', JSON.stringify([...sel('set-summarizer').querySelectorAll('optgroup')].map(g => g.label)) === JSON.stringify(['On this Mac', 'Claude', 'Codex', 'Other options']))
+      ok('Models are grouped by provider, each provider once', JSON.stringify([...sel('set-summarizer').querySelectorAll('optgroup')].map(g => g.label)) === JSON.stringify(['On this computer', 'Claude', 'Codex', 'Other options']))
       ok('A saved short name shows as the model it runs', sel('eng-pickup-backup').selectedOptions[0]?.textContent === 'Claude · Haiku 5.5' && !sel('eng-pickup-backup').querySelector('option[value="haiku"]'))
       ok('Local models are offered for summaries', ['set-summarizer', 'set-backup'].every(id => !!sel(id).querySelector('option[value="local:11434/llama3.2"]')))
-      ok('Local models are not offered for closed-session write-ups', ['eng-pickup-model', 'eng-pickup-backup'].every(id => !sel(id).querySelector('option[value^="local:"]')))
+ok('Write-ups can use every model summaries can, a command of your own, or none', ['eng-pickup-model', 'set-summarizer'].map(id => [...sel(id).options].map(o => o.value).filter(v => v && v !== 'claude-sonnet').sort().join()).every((v, i, a) => v === a[0] && /local:11434/.test(v) && /custom/.test(v) && /off/.test(v)))
       window.__requests.length = 0
       const sum = document.getElementById('set-summarizer')
       sum.value = 'codex'
@@ -329,7 +330,7 @@ const driver = String.raw`
       await wait(30)
       ok('Closing dialog returns focus to Manage', document.activeElement?.getAttribute('data-action') === 'open-abbr-modal')
     } else if (scenario === 'list') {
-      const rows = [...document.querySelectorAll('.watch-row:not(.needs-group *)')]
+      const rows = [...document.querySelectorAll('.watch-row')]
       ok('Waiting rows stack title, summary, metadata', rows.length === 3 && !!rows[0].querySelector('.watch-row-summary') && !!rows[0].querySelector('.watch-row-meta'))
       const firstBadge = rows[0].querySelector('.watch-icon-badge')
       ok('Waiting row uses a smaller monochrome icon tile', !!firstBadge && getComputedStyle(firstBadge).width === '24px' && getComputedStyle(firstBadge).color === getComputedStyle(document.body).color)
@@ -338,7 +339,7 @@ const driver = String.raw`
       ok('Session count is a badged indicator with a clear title', /3/.test(document.querySelector('.session-group-header .group-count')?.textContent || '') && /3 watches/.test(document.querySelector('.session-group-header .group-count')?.getAttribute('title') || ''))
       header.click()
       await wait(30)
-      ok('Session group collapses', document.querySelectorAll('.watch-row:not(.needs-group *)').length === 0)
+      ok('Session group collapses', document.querySelectorAll('.watch-row').length === 0)
       document.querySelector('.session-group-header').click()
       await wait(30)
 
@@ -349,13 +350,13 @@ const driver = String.raw`
       sourceBox.checked = true
       sourceBox.dispatchEvent(new Event('change', { bubbles: true }))
       await wait(30)
-      ok('Source metadata appears when enabled', /CLI \/ Script/.test(document.querySelector('.watch-row:not(.needs-group *) .watch-row-meta')?.textContent || ''))
+      ok('Source metadata appears when enabled', /CLI \/ Script/.test(document.querySelector('.watch-row .watch-row-meta')?.textContent || ''))
       ok('Display preference saves to storage', window.__storageSets.some(x => x.key === 'listDisplay' && x.value.fields.source === true))
       const density = document.getElementById('display-density')
       density.value = 'compact'
       density.dispatchEvent(new Event('change', { bubbles: true }))
       await wait(30)
-      const compact = () => document.querySelector('.watch-row.density-compact:not(.needs-group *)')
+      const compact = () => document.querySelector('.watch-row.density-compact')
       ok('Compact honors the summary and two-line settings', !!compact()?.querySelector('.watch-row-summary') && getComputedStyle(compact().querySelector('.watch-row-title')).webkitLineClamp === '2')
       const toggleSummary = () => document.querySelector('[data-display-field="summaryLine"]').click()
       toggleSummary()
@@ -369,7 +370,7 @@ const driver = String.raw`
       await wait(30)
 
       // A name the list already shows as a heading is not repeated under it.
-      const times = () => (document.querySelector('.repo-group, .watch-list:not(.needs-group *)')?.innerText.match(/feature-request-bot/gi) || []).length
+      const times = () => (document.querySelector('.repo-group, .watch-list')?.innerText.match(/feature-request-bot/gi) || []).length
       ok('Session heading: the rows under it do not repeat its name', times() === 1, 'shown ' + times())
       const setGroup = async on => {
         if (!document.getElementById('filter-group')) { document.querySelector('[data-action="toggle-filters"]').click(); await wait(30) }
@@ -379,16 +380,16 @@ const driver = String.raw`
         await wait(30)
       }
       await setGroup('repo')
-      ok('Grouped by repo: one heading, no second heading, all rows kept', times() === 1 && !document.querySelector('.session-group-header') && document.querySelectorAll('.watch-row:not(.needs-group *)').length === 3, 'shown ' + times())
+      ok('Grouped by repo: one heading, no second heading, all rows kept', times() === 1 && !document.querySelector('.session-group-header') && document.querySelectorAll('.watch-row').length === 3, 'shown ' + times())
       ok('One heading has nothing to fold all at once', !document.querySelector('[data-fold-all]'))
       const fold = document.querySelector('.repo-group-heading')
       fold.click()
       await wait(30)
-      ok('A bot or repo heading folds its rows', !document.querySelector('.watch-row:not(.needs-group *)') && __mem.folded.length === 1)
+      ok('A bot or repo heading folds its rows', !document.querySelector('.watch-row') && __mem.folded.length === 1)
       __mem.folded = []
       window.__stored.forEach(fn => fn({ key: 'folded' }))
       await wait(30)
-      ok('A heading opened in another window opens here', document.querySelectorAll('.watch-row:not(.needs-group *)').length === 3)
+      ok('A heading opened in another window opens here', document.querySelectorAll('.watch-row').length === 3)
 
       // Bots by folder, then workspaces.
       const data = window.__rows
@@ -401,10 +402,10 @@ const driver = String.raw`
       const everyBtn = () => document.querySelector('[data-fold-all]')
       everyBtn().click()
       await wait(30)
-      ok('Fold all leaves the folders and the names, no rows', !document.querySelector('.watch-row:not(.needs-group *)') && document.querySelectorAll('.repo-group-heading').length === 3 && areas() === 'Ops,Other bots,Workspaces')
+      ok('Fold all leaves the folders and the names, no rows', !document.querySelector('.watch-row') && document.querySelectorAll('.repo-group-heading').length === 3 && areas() === 'Ops,Other bots,Workspaces')
       everyBtn().click()
       await wait(30)
-      ok('The same button opens them again', document.querySelectorAll('.watch-row:not(.needs-group *)').length === 3 && __mem.folded.length === 0)
+      ok('The same button opens them again', document.querySelectorAll('.watch-row').length === 3 && __mem.folded.length === 0)
 
       // One bot, two conversations: one heading, whichever way the list is grouped.
       const two = data.map((r, i) => ({ ...r, bot: 'bot-1', botFolder: 'f-ops', repo: 'Lease Bot', workspaceName: 'Lease Bot', sessionIds: [i < 2 ? 'chat-one' : 'chat-two'] }))
@@ -412,7 +413,7 @@ const driver = String.raw`
       const send = rows => window.__on['watches.changed']({ rows, repos: [], botFolders: [{ id: 'f-ops', name: 'Ops' }, { id: 'f-empty', name: 'Empty' }], iconOverrides: {}, enabledTools: [], readAt: 2, error: '' })
       send(four)
       await wait(30)
-      const once = () => document.querySelectorAll('.repo-group-heading, .session-group-header').length === 1 && document.querySelectorAll('.watch-row:not(.needs-group *)').length === 4 && !/Same session/.test(document.body.textContent)
+      const once = () => document.querySelectorAll('.repo-group-heading, .session-group-header').length === 1 && document.querySelectorAll('.watch-row').length === 4 && !/Same session/.test(document.body.textContent)
       const inFolders = once()
       await setGroup('none')
       ok('A bot with two conversations is one group', inFolders && once())
@@ -424,7 +425,7 @@ const driver = String.raw`
       const order = () => [...document.querySelectorAll('.pinned-list [data-open-id]')].map(x => x.getAttribute('data-open-id')).join(',')
       const pin = async id => { document.querySelector('[data-pin="' + id + '"]').click(); await wait(30) }
       await pin('a3'); await pin('a1'); await pin('a2')
-      ok('Pinned watches come first, in the order pinned', order() === 'a3,a1,a2' && document.querySelectorAll('.watch-row:not(.needs-group *)').length === 3 && areas() === 'Pinned', order() + ' ' + areas())
+      ok('Pinned watches come first, in the order pinned', order() === 'a3,a1,a2' && document.querySelectorAll('.watch-row').length === 3 && areas() === 'Pinned', order() + ' ' + areas())
       const box = id => document.querySelector('[data-pin-item="' + id + '"]').getBoundingClientRect()
       const drag = async (id, y) => {
         const el = document.querySelector('[data-pin-item="' + id + '"] .watch-row')
@@ -457,7 +458,7 @@ const driver = String.raw`
       await wait(30)
       ok('Pins changed in another window show here', order() === 'a2,a1', order())
       await pin('a2'); await pin('a1')
-      ok('Unpinning puts a watch back under its heading', !document.querySelector('.pinned-list') && document.querySelectorAll('.watch-row:not(.needs-group *)').length === 3)
+      ok('Unpinning puts a watch back under its heading', !document.querySelector('.pinned-list') && document.querySelectorAll('.watch-row').length === 3)
       await setGroup('none')
 
       // Arrow key moves both tab and focus.
@@ -466,19 +467,14 @@ const driver = String.raw`
       waitingTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
       await wait(40)
       ok('Arrow key selects Changed and moves focus', !!document.querySelector('[data-tab="changed"].active') && document.activeElement?.id === 'watch-tab-changed')
-      const cr = document.querySelector('.needs-group .watch-row')
-      ok('A watch that needs the person sits above the tabs, says so, and is not repeated below', /^Needs you: Approve the draft reply/.test(cr?.querySelector('.watch-row-summary')?.textContent || '') && document.querySelectorAll('.watch-row').length === 1 && /Changed 0/.test(document.getElementById('watch-tab-changed').textContent) && getComputedStyle(cr?.querySelector('.watch-icon-badge')).width === '24px')
+      const cr = document.querySelector('.watch-row')
+      ok('A watch whose chat asked something is an ordinary changed watch', !/Needs you/i.test(document.body.textContent) && document.querySelectorAll('.watch-row').length === 1 && /Changed 1/.test(document.getElementById('watch-tab-changed').textContent) && getComputedStyle(cr?.querySelector('.watch-icon-badge')).width === '24px')
       ok('Changed uses the same metadata fields', /ClickUp/.test(cr?.querySelector('.watch-row-meta')?.textContent || ''))
       const search = document.getElementById('search-input')
       search.value = 'Checklist now resets'
       search.dispatchEvent(new Event('input', { bubbles: true }))
       await wait(30)
       ok('Search matches the what-changed sentence', document.querySelectorAll('.watch-row').length === 1)
-      const again = document.getElementById('search-input')
-      again.value = 'nothing like this'
-      again.dispatchEvent(new Event('input', { bubbles: true }))
-      await wait(30)
-      ok('Search filters the Needs you group too', !document.querySelector('.needs-group'))
     } else if (scenario === 'detail') {
       // A watch whose summary model failed says why (escaped, wrapped); one still waiting for its first summary keeps the old wording.
       document.querySelector('[data-open-id="a2"]').click()
@@ -499,13 +495,11 @@ const driver = String.raw`
       ok('Failed wording replaces the pending wording', !document.querySelector('.summary-note[data-summary-state="pending"]'))
       document.querySelector('[data-action="back-list"]').click()
       await wait(80)
+      document.querySelector('[data-tab="changed"]').click()
+      await wait(60)
       document.querySelector('[data-open-id="b1"]').click()
       await wait(120)
-      ok('What the session needs from the person is on the watch', /Needs you/.test(document.body.textContent) && /Approve the draft reply/.test(document.body.textContent))
-      window.__requests.length = 0
-      document.querySelector('[data-action="mark-done"]').click()
-      await wait(60)
-      ok('Done tells the worker which watch was dealt with', window.__requests.some(r => r.type === 'watches.markDone' && r.input.id === 'b1'))
+      ok('What the chat asked is still on the watch, with nothing to tick off', /The chat asked/.test(document.body.textContent) && /Approve the draft reply/.test(document.body.textContent) && !/Needs you/.test(document.body.textContent) && !document.querySelector('[data-action="mark-done"]'))
       ok('Only individual watches offer texting', document.getElementById('watch-alert')?.value === 'always' && /Text when it fires/.test(document.getElementById('watch-alert').selectedOptions[0].textContent))
       document.querySelector('[data-action="back-list"]').click()
       await wait(80)
@@ -666,7 +660,7 @@ const driver = String.raw`
       await send({ error: 'Could not read your watches.', watcher: { state: 'on', outdated: false } })
       ok('a failed first read offers to try again and claims nothing', /Could not read your watches\./.test(text()) && /Try again/.test(text()) && !/Nothing to wait on|Set up Watches/.test(text()))
     } else if (scenario === 'outcomes') {
-      const words = { needs: 'Needs you', waiting_chat: 'Waiting for the chat', chat: 'Chat is on it', woken: 'Chat is on it', no_word: 'No word from the chat', handled: 'Handled by the chat', writing: 'Writing up', written: 'Write-up ready', unwritten: 'Changed, no write-up' }
+      const words = { needs: 'Chat asked you something', waiting_chat: 'Waiting for the chat', chat: 'Chat is on it', woken: 'Chat is on it', no_word: 'No word from the chat', handled: 'Handled by the chat', writing: 'Writing up', written: 'Write-up ready', unwritten: 'Changed, no write-up' }
       const text = () => document.getElementById('app').textContent.replace(/\s+/g, ' ')
       const open = async (o, extra = {}) => {
         window.__on['watches.changed']({ rows: [{ ...rows[3], needs: '', hasPickup: true, summary: null, ...o }], repos: [], iconOverrides: {}, enabledTools: [], readAt: 9, error: '', summariesOff: false, ...extra })
@@ -683,8 +677,6 @@ const driver = String.raw`
         if (drawer !== ['writing', 'written', 'unwritten', 'waiting_chat'].includes(outcome)) wrong.push(outcome + ' write-up section ' + drawer)
       }
       ok('each outcome has its own words, and a woken chat shows no empty write-up', !wrong.length, wrong.join('; '))
-      await open({ outcome: 'needs', status: 'picked_up', needs: 'Approve it', done: true })
-      ok('a request marked done stops asking', badge() === 'Done' && !document.querySelector('[data-action="mark-done"]'))
       await open({ outcome: 'written', status: 'picked_up', wakeFailed: 'that Orca chat was closed' })
       ok('a chat that was not woken says why', /The chat was not woken: that Orca chat was closed\. A write-up was made instead\./.test(text()))
       await open({ outcome: '', status: 'picked_up' })
@@ -711,14 +703,26 @@ const driver = String.raw`
       const slack = () => document.querySelector('[data-tool-toggle="slack"]')
       slack().click()
       await wait(150)
+      ok('Google is not mentioned to someone with one account or none', !document.getElementById('eng-default-google'))
       ok('a tick that could not be saved goes back, and says so', slack().checked === true && /Nothing was changed/.test(document.querySelector('.toast')?.textContent || ''))
       window.__fail = {}
       await tab('models')
       const opts = id => [...document.getElementById(id).options].map(o => o.value)
-      ok('write-up menus offer only models that can write', ['eng-pickup-model', 'eng-pickup-backup'].every(id => !opts(id).some(v => ['custom', 'off'].includes(v))), opts('eng-pickup-model').join())
+      const sel2 = id => document.getElementById(id)
+      ok('nothing chosen reads as Automatic', sel2('eng-pickup-model').options[0].textContent.startsWith('Automatic'))
+      ok('no agent is named as the only one that works', !/Only Claude|Claude and Codex/.test(panel()))
+      sel2('eng-pickup-model').value = 'custom'
+      sel2('eng-pickup-model').dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(60)
+      ok('a command of your own for write-ups gets its box', !!document.getElementById('eng-pickup-cmd') && !document.getElementById('eng-pickup-backup-cmd'))
+      sel2('eng-pickup-model').value = 'off'
+      sel2('eng-pickup-model').dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(60)
+      ok('with write-ups off there is no backup to choose', !document.getElementById('eng-pickup-backup') && !document.getElementById('eng-pickup-cmd'))
       ok('summary menus keep their own choices', opts('set-summarizer').includes('custom') && opts('set-summarizer').includes('off'))
-      ok('only agents on this Mac are offered as the helper', opts('set-agent').join() === 'claude', opts('set-agent').join())
+      ok('only agents on this computer are offered as the helper', opts('set-agent').join() === 'claude', opts('set-agent').join())
       await tab('notifications')
+      ok('Alerts names no kind of computer and no email company', !/\bMac\b|Google/.test(panel().replace(/Messages on this Mac/g, '')), panel().match(/.{30}(\bMac\b|Google).{20}/)?.[0])
       await click('[data-drawer="advanced-alerts"] summary')
       const cmd = document.getElementById('eng-phone-cmd')
       cmd.value = 'not json'
@@ -744,6 +748,17 @@ const driver = String.raw`
       ok('a damaged settings file is announced', /Your settings file is damaged, so nothing can be saved\. Ask an agent to repair \/Users\/me\/\.watch\/config\.json\./.test(document.getElementById('app').textContent.replace(/\s+/g, ' ')))
       await tab('system')
       ok('after an uninstall there is nothing left to uninstall', !document.querySelector('[data-action="uninstall-daemon"]') && /Off/.test(document.querySelector('.settings-panel .badge').textContent) && /Turn on/.test(document.querySelector('[data-action="install-daemon"]').textContent))
+      window.__settings = { googleAccounts: ['a@example.com', 'b@example.com'] }
+      await click('[data-focus-key="rescan-tools"]')
+      await wait(150)
+      await tab('sources')
+      const google = document.getElementById('eng-default-google')
+      ok('with two Google accounts, Sources asks which one to use', google?.tagName === 'SELECT' && [...google.options].map(o => o.value).join() === ',a@example.com,b@example.com')
+      window.__requests.length = 0
+      google.value = 'b@example.com'
+      google.dispatchEvent(new Event('change', { bubbles: true }))
+      await wait(700)
+      ok('and saves the choice', window.__requests.some(r => r.type === 'watches.saveEngineConfig' && r.input.defaultGoogle === 'b@example.com'))
     } else {
       ok('known scenario', false, scenario)
     }

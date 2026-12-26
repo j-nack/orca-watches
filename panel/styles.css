@@ -2131,9 +2131,6 @@ label.row > .tool-checkbox { flex: none; margin-top: 1px; }
 .setup-quote { padding-left: 8px; border-left: 2px solid var(--w-border); }
 
 /* Watches that need the person */
-.needs-group { padding-bottom: 4px; border-bottom: 1px solid var(--w-border); }
-.needs-heading { margin: 0 0 4px; font-size: 12.5px; font-weight: 600; }
-.watch-row-summary.needs-line { color: var(--w-fg); font-weight: 500; }
 
 .save-state-link { padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
 .setup-toolbar { justify-content: flex-end; }

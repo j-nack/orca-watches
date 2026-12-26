@@ -1,4 +1,4 @@
-"""The mcp source: a watch on one read-only tool of any connector that runs on this Mac
+"""The mcp source: a watch on one read-only tool of any connector that runs on this computer
 (a "stdio" server listed in ~/.claude.json or a project's .mcp.json).
 
 Each check starts the connector, sends initialize, notifications/initialized, tools/list and
@@ -73,7 +73,7 @@ def is_local(conf):
 
 
 def lives_online(name):
-    return S.SourceError(f"Only connectors that run on this Mac can wake a watch; {name} lives online, "
+    return S.SourceError(f"Only connectors that run on this computer can wake a watch; {name} lives online, "
                          "so Claude reads it when the watch fires instead.")
 
 

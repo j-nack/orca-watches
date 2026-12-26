@@ -81,8 +81,11 @@ export interface AlertAndEngineConfig {
   ownEmails: string
   defaultGoogle: string
   orcaWake: boolean
+  /** '' uses Claude, or another agent when Claude is not here. 'off' and 'custom' as for summaries. */
   pickupModel: string
+  pickupCommand: string
   pickupBackupModel: string
+  pickupBackupCommand: string
 }
 
 export interface WatchSettingsState {
@@ -97,6 +100,8 @@ export interface WatchSettingsState {
   iconOverrides: Record<string, string>
   tools: WatchToolItem[]
   availableModels: ModelOption[]
+  /** Saved Google sign-ins that open Sheets, Drive or Chat. */
+  googleAccounts: string[]
   detectedClis: { claude: boolean; codex: boolean; gemini: boolean }
   daemon: DaemonStatus
   engineConfig: AlertAndEngineConfig
@@ -161,8 +166,6 @@ export interface WatchRow {
   outcome: string
   /** When the chat reported, so "Done" covers that request and not a later one. */
   reportAt: number | null
-  /** The person pressed Done on this request. */
-  done: boolean
   /** The last check that could read the source. */
   lastOk: number | null
   /** Why the chat could not be woken; '' when it was, or nobody tried. */
@@ -256,7 +259,6 @@ declare module 'orca' {
       output: Outcome
     }
     /** The person dealt with what a chat asked for; a later request shows again. */
-    'watches.markDone': { input: { id: string }; output: Outcome }
     /** Open Apple's own installer for the command line tools. */
     'watches.getAppleTools': { input: Record<string, never>; output: Outcome }
     'watches.markSeen': { input: Record<string, never>; output: Outcome }

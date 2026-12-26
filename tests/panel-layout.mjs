@@ -55,7 +55,7 @@ const states = Object.fromEntries(Object.entries({
   'list-needs': [send({}, `window.__rows.map((r, i) => i === 3 || i === 4 ? { ...r, needs: ${JSON.stringify(needs)}, outcome: 'needs' } : r)`)],
   'list-watcher-off': [send({ watcher: { state: 'off', outdated: false } }, 'window.__rows')],
   'list-watcher-outdated': [send({ watcher: { state: 'on', outdated: true } }, 'window.__rows')],
-  'detail-needs': one({ needs, outcome: 'needs' }).filter((_, i) => i !== 1),
+  'detail-needs': one({ needs, outcome: 'needs' }),
   'detail-unchecked': one({ bucket: 'ended', status: 'expired', outcome: 'unchecked', lastOk: 1700000000, source: 'github' }),
   'detail-cannot-read': [...one({ bucket: 'waiting', status: 'open', fails: 9, lastError: 'HTTP 401 from https://api.example.com/a/very/long/path/without/any/spaces: Bad credentials' }), "document.querySelectorAll('details.drawer').forEach(d => d.open = true)"],
   'detail-not-woken': one({ outcome: 'written', wakeFailed: 'The chat was busy for 30 minutes' }),

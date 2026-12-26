@@ -42,23 +42,7 @@
     { value: 'folders', label: 'Bots by folder, then workspaces' },
   ]
 
-  const PRIMARY_MODELS = [
-    { value: 'haiku', label: 'Claude Haiku (default)' },
-    { value: 'codex-luna', label: 'Codex (GPT Luna)' },
-    { value: 'gemini-flash', label: 'Gemini (Flash Lite)' },
-    { value: 'custom', label: 'My own command' },
-    { value: 'off', label: 'Off: shorten without a model' },
-  ]
-
-  const BACKUP_MODELS = [
-    { value: 'none', label: 'None' },
-    { value: 'haiku', label: 'Claude Haiku' },
-    { value: 'codex-luna', label: 'Codex (GPT Luna)' },
-    { value: 'gemini-flash', label: 'Gemini (Flash Lite)' },
-    { value: 'custom', label: 'My own backup command' },
-  ]
-
-  const REVISE_AGENTS = ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'cursor']
+  const REVISE_AGENTS = ['claude', 'codex', 'opencode', 'antigravity', 'gemini', 'grok', 'pi', 'cursor']
 
   const STATUS_BAR_FORMATS = [
     { value: 'full', label: 'Full (2 waiting · 1 new)' },
@@ -334,18 +318,16 @@
     woken: { word: 'Chat is on it', woken: true },
     no_word: { word: 'No word from the chat', woken: true },
     handled: { word: 'Handled by the chat', woken: true },
-    needs: { word: 'Needs you', woken: true },
+    needs: { word: 'Chat asked you something', woken: true },
     writing: { word: 'Writing up' },
     written: { word: 'Write-up ready' },
     unwritten: { word: 'Changed, no write-up' },
     unchecked: { word: 'Ended, not checked' },
   }
-  const needsYou = r => !!r.needs && !r.done
   const cannotRead = r => r.status === 'open' && r.fails >= 6
   const cannotCheck = r => `Can’t check ${sourceName(r.source)}`
 
   function statusWord(r) {
-    if (r.needs) return r.done ? 'Done' : 'Needs you'
     if (cannotRead(r)) return cannotCheck(r)
     if (r.status !== 'open' && OUTCOMES[r.outcome]) return OUTCOMES[r.outcome].word
     switch (r.status) {
@@ -519,7 +501,6 @@
 
   /** The human sentence under a title: what it waits for, what changed, or how it ended. */
   function rowSubstance(r, d) {
-    if (needsYou(r)) return `Needs you: ${r.needs}`
     if (cannotRead(r)) return cannotCheck(r)
     if (r.bucket === 'waiting') return d.waiting || r.waitingText || ''
     if (r.bucket === 'changed') return d.changed || statusWord(r)
@@ -832,7 +813,7 @@
   }
 
   const DRAFT_SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarFormat']
-  const DRAFT_ENGINE_KEYS = ['alertDefault', 'macosNotify', 'slackDmUser', 'alertsChannel', 'phoneCmd', 'notifyCmd', 'healthPingUrl', 'ownEmails', 'defaultGoogle', 'orcaWake', 'pickupModel', 'pickupBackupModel']
+  const DRAFT_ENGINE_KEYS = ['alertDefault', 'macosNotify', 'slackDmUser', 'alertsChannel', 'phoneCmd', 'notifyCmd', 'healthPingUrl', 'ownEmails', 'defaultGoogle', 'orcaWake', 'pickupModel', 'pickupCommand', 'pickupBackupModel', 'pickupBackupCommand']
 
   /** Keep unsaved form values over fresh tools/daemon data. Actions like saving a token must not erase a draft. */
   function mergeSettingsPreservingDraft(fresh, touched = state.settingsDirty) {
@@ -900,6 +881,8 @@
     notifyCmd: { tab: 'notifications', drawer: 'advanced-alerts', id: 'eng-notify-cmd', label: 'Script to use when Slack isn’t set up' },
     summarizerCommand: { tab: 'models', id: 'set-summarizer-cmd', label: 'Command' },
     summarizerBackupCommand: { tab: 'models', id: 'set-backup-cmd', label: 'Backup command' },
+    pickupCommand: { tab: 'models', id: 'eng-pickup-cmd', label: 'Write-up command' },
+    pickupBackupCommand: { tab: 'models', id: 'eng-pickup-backup-cmd', label: 'Write-up backup command' },
   }
 
   function openField(key) {
@@ -1029,6 +1012,10 @@
       if (!p.ok || !p.argv.length) errors.summarizerBackupCommand = 'Enter a JSON array of strings, such as ["ollama","run","llama3.2"].'
     }
     if (st.engineConfig) {
+      for (const [chosen, key] of [['pickupModel', 'pickupCommand'], ['pickupBackupModel', 'pickupBackupCommand']]) {
+        const p = parseCommandArray(st.engineConfig[key])
+        if (st.engineConfig[chosen] === 'custom' && (!p.ok || !p.argv.length)) errors[key] = 'Enter a JSON array of strings, such as ["ollama","run","llama3.2"].'
+      }
       for (const [key, label] of [['phoneCmd', 'Phone / messaging command'], ['notifyCmd', 'Custom alert command']]) {
         const raw = st.engineConfig[key]
         if (raw && raw.trim()) {
@@ -1201,7 +1188,7 @@
       return
     }
     state.busy = `key:${keyName}`
-    state.note = { tone: 'info', text: 'Saving API key to macOS Keychain…' }
+    state.note = { tone: 'info', text: 'Saving API key to Keychain…' }
     render()
     try {
       const res = await window.orca.plugin.request('watches.setupKey', { keyName, secret })
@@ -1377,7 +1364,7 @@
     if (state.addKeyPreset !== 'custom') {
       const keyName = state.addKeyPreset
       state.busy = `key:${keyName}`
-      state.note = { tone: 'info', text: 'Saving API key to macOS Keychain…' }
+      state.note = { tone: 'info', text: 'Saving API key to Keychain…' }
       render()
       try {
         const res = await window.orca.plugin.request('watches.setupKey', { keyName, secret })
@@ -1522,25 +1509,25 @@
   }
 
   // Only these can be held to reading while they write (see pickup_run in engine/watch.py).
-  const WRITERS = ['claude', 'codex']
 
-  function renderModelSelectOptions(availableModels, currentValue, isBackup, writing) {
-    const models = (Array.isArray(availableModels) ? availableModels : []).filter(m => !writing || WRITERS.includes(m.agent))
+  function renderModelSelectOptions(availableModels, currentValue, isBackup, offLabel) {
+    const models = Array.isArray(availableModels) ? availableModels : []
     const isSelected = m => currentValue === m.value || (m.aliases || []).includes(currentValue)
     const knownValues = new Set(models.flatMap(m => [m.value, ...(m.aliases || [])]))
     knownValues.add('custom')
     knownValues.add(isBackup ? 'none' : 'off')
 
     const legacyLabels = {
-      haiku: 'Claude · Haiku (default preset)',
-      'codex-luna': 'Codex · GPT Luna (preset)',
-      'gemini-flash': 'Gemini · Flash Lite (preset)',
+      haiku: 'Claude · Haiku',
+      'codex-luna': 'Codex · GPT Luna',
+      'gemini-flash': 'Gemini · Flash Lite',
     }
 
     const parts = []
     if (isBackup) {
       parts.push(`<option value="none" ${currentValue === 'none' ? 'selected' : ''}>None</option>`)
     }
+    if (!isBackup) parts.push(`<option value="" ${currentValue ? '' : 'selected'}>Automatic: Claude if you have it, or another agent</option>`)
     if (currentValue && !knownValues.has(currentValue)) {
       const lbl = legacyLabels[currentValue] || currentValue
       parts.push(`<option value="${esc(currentValue)}" selected>${esc(lbl)}</option>`)
@@ -1554,13 +1541,9 @@
     for (const [g, list] of groups) {
       parts.push(`<optgroup label="${esc(g)}">${list.map(m => `<option value="${esc(m.value)}" ${isSelected(m) ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`)
     }
-    if (!models.length && !currentValue) {
-      parts.push(`<option value="" disabled selected>No connected models detected</option>`)
-    }
-    if (writing) return parts.join('')
     const extra = isBackup
       ? `<option value="custom" ${currentValue === 'custom' ? 'selected' : ''}>My own backup command</option>`
-      : `<option value="custom" ${currentValue === 'custom' ? 'selected' : ''}>My own command</option><option value="off" ${currentValue === 'off' ? 'selected' : ''}>Off: shorten without a model</option>`
+      : `<option value="custom" ${currentValue === 'custom' ? 'selected' : ''}>My own command</option><option value="off" ${currentValue === 'off' ? 'selected' : ''}>${offLabel}</option>`
     parts.push(`<optgroup label="Other options">${extra}</optgroup>`)
     return parts.join('')
   }
@@ -1746,7 +1729,7 @@
         ${b.needsTools ? `<div class="setup-step">${needsToolsNotice()}</div>` : on ? done('The background watcher is on') : `
           <div class="setup-step stack-sm">
             <strong>1. Turn on the background watcher</strong>
-            <div class="text-xs">It checks every 5 minutes while this Mac is awake, even when Orca is closed or this plugin is removed. Turn it off anytime in Settings → Watcher.</div>
+            <div class="text-xs">It checks every 5 minutes while this computer is awake, even when Orca is closed or this plugin is removed. Turn it off anytime in Settings → Watcher.</div>
             ${watcherButton('Turn on', true)}
           </div>`}
         ${b.connected ? done(`${b.connected} connected`) : `
@@ -1772,9 +1755,7 @@
     const b = state.board
     const hSet = new Set(state.hidden)
     const counts = { waiting: 0, changed: 0, ended: 0 }
-    // A watch that needs the person sits above the tabs, whichever tab it belongs to, and is not shown twice.
-    const asks = r => !state.showHidden && needsYou(r)
-    for (const r of b.rows) if (!hSet.has(r.id) && !asks(r)) counts[r.bucket]++
+    for (const r of b.rows) if (!hSet.has(r.id)) counts[r.bucket]++
 
     const q = state.query.trim().toLowerCase()
     const matches = b.rows.filter(r =>
@@ -1783,9 +1764,8 @@
       (state.repo === '' || r.repo === state.repo) &&
       (!q || rowSearchText(r).some(s => String(s || '').toLowerCase().includes(q))),
     )
-    let rows = matches.filter(r => !asks(r) && (state.showHidden || r.bucket === state.tab))
+    let rows = matches.filter(r => state.showHidden || r.bucket === state.tab)
     const act = r => Math.max(r.fired || 0, r.closed || 0, r.started || 0)
-    const asking = matches.filter(asks).sort((a, z) => (z.reportAt || act(z)) - (a.reportAt || act(a)))
     if (state.sort === 'name') rows.sort((a, z) => displayOf(a).title.localeCompare(displayOf(z).title))
     else if (state.sort === 'deadline') rows.sort((a, z) => (a.expires ?? Infinity) - (z.expires ?? Infinity))
     else if (state.sort === 'checked') rows.sort((a, z) => (a.lastChecked ?? 0) - (z.lastChecked ?? 0))
@@ -1811,7 +1791,7 @@
         <span class="watch-icon-badge ${toneIconClass(tone)}">${iconHtml}</span>
         <span class="watch-row-text">
           <span class="watch-row-title" title="${esc(d.title)}">${esc(d.title)}</span>
-          ${showSubstance || needsYou(r) ? `<span class="watch-row-summary ${needsYou(r) ? 'needs-line' : ''}" title="${esc(substance)}">${esc(substance)}</span>` : ''}
+          ${showSubstance ? `<span class="watch-row-summary" title="${esc(substance)}">${esc(substance)}</span>` : ''}
           ${meta.length ? `<span class="watch-row-meta">${meta.map(m => `<span class="watch-meta-chip">${esc(m)}</span>`).join('')}</span>` : ''}
         </span>
         <span class="muted watch-row-chevron">${uiIcon('chevron-right', 14)}</span>
@@ -2012,13 +1992,6 @@
       ${top}
       ${watcherNotice()}
       ${b.error ? `<div class="callout warning">${esc(b.error)}</div>` : ''}
-
-      ${asking.length ? `
-        <section class="needs-group" aria-label="Needs you">
-          <h2 class="needs-heading">Needs you <span class="tab-count">${asking.length}</span></h2>
-          <div class="watch-list" role="list">${asking.map(r => renderRowBtn(r)).join('')}</div>
-        </section>
-      ` : ''}
 
       ${state.showHidden ? listHtml : `
         <div class="tabs" role="tablist" aria-label="Watches by state">
@@ -2224,12 +2197,7 @@
 
       <div class="divider"></div>
 
-      ${needsYou(r) ? `
-        <div class="callout warning stack-sm">
-          <div class="callout-title">Needs you</div>
-          <div>${esc(r.needs)}</div>
-          <div><button type="button" class="btn btn-sm" data-action="mark-done" ${state.busy ? 'disabled' : ''}>${uiIcon('check', 13)} Done</button></div>
-        </div>` : r.needs ? `<div><div class="section-heading">You marked this done</div><div>${esc(r.needs)}</div></div>` : ''}
+      ${r.needs ? `<div><div class="section-heading">The chat asked</div><div>${esc(r.needs)}</div></div>` : ''}
       ${s.changed ? `<div><div class="section-heading">What changed</div><div>${esc(s.changed)}</div></div>` : ''}
       ${r.waitingText || s.waiting ? `<div><div class="section-heading">Waiting for</div><div class="waiting-text">${esc(r.waitingText || s.waiting)}</div></div>` : ''}
       ${s.onFire && s.onFire.length ? `
@@ -2468,7 +2436,7 @@
     const p = mailProvider(address)
     return `Not your normal password. ${p
       ? `<a href="${p.url}" target="_blank" rel="noopener noreferrer">Create one at ${p.name}</a>.${p.more || ''}`
-      : 'Your email provider makes one for a single app.'} Saved in macOS Keychain.`
+      : 'Your email provider makes one for a single app.'} Saved in Keychain.`
   }
 
   /** An inbox read directly: with an app password, or through Apple Mail. */
@@ -2596,7 +2564,7 @@
           <button type="button" class="btn btn-sm btn-primary" data-action="submit-inline-key" ${state.busy ? 'disabled' : ''}>Save</button>
           <button type="button" class="btn btn-sm btn-ghost" data-action="cancel-inline-key" ${state.busy ? 'disabled' : ''}>Cancel</button>
         </div>
-        <div class="muted text-xs">Saved directly in macOS Keychain on this Mac only; agents never see it.</div>
+        <div class="muted text-xs">Saved directly in Keychain on this computer only; agents never see it.</div>
       </div>
     `
   }
@@ -2686,6 +2654,22 @@
     `
   }
 
+  /** Only a person with several Google sign-ins has anything to choose here. */
+  function renderGoogleChoice(st) {
+    const accounts = st.googleAccounts || []
+    if (accounts.length < 2 || !st.engineConfig) return ''
+    const saved = st.engineConfig.defaultGoogle
+    return `
+      <div style="margin-top:10px;">
+        <label class="field-label" for="eng-default-google">Google account for Sheets, Drive and Chat</label>
+        <select class="select" id="eng-default-google" data-focus-key="eng-default-google">
+          <option value="" ${accounts.includes(saved) ? '' : 'selected'}>Choose an account</option>
+          ${accounts.map(a => `<option value="${esc(a)}" ${a === saved ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+        </select>
+        <div class="muted text-xs" style="margin-top:4px;">Used when a watch doesn’t name one.</div>
+      </div>`
+  }
+
   function renderSourcesTab(st) {
     const builtins = st.tools.filter(t => t.kind === 'builtin' && !t.hidden)
     const mcps = st.tools.filter(t => t.kind === 'mcp' && !t.hidden)
@@ -2703,13 +2687,14 @@
             ${builtins.map(renderToolRow).join('')}
           </div>
           ${renderHiddenTools(st.tools.filter(t => t.hidden && t.kind === 'builtin'), 'builtin', 'built-in sources')}
+          ${renderGoogleChoice(st)}
         </div>
 
         <div>
           <div class="row-between" style="align-items:flex-start;">
             <div>
               <h3 class="section-heading">Connected in Orca</h3>
-              <div class="muted text-xs">Connectors that run on this Mac can be watched. Online ones work only inside a chat.</div>
+              <div class="muted text-xs">Connectors that run on this computer can be watched. Online ones work only inside a chat.</div>
             </div>
             ${renderScopeToggle('mcp', mcps)}
           </div>
@@ -2857,7 +2842,7 @@
         <div class="row-between card-box" style="padding:8px 10px;">
           <label class="row text-xs" style="cursor:pointer;">
             <input type="checkbox" class="tool-checkbox" id="eng-macos-notify" data-focus-key="eng-macos-notify" ${e.macosNotify ? 'checked' : ''} />
-            <span><strong>Mac notifications</strong></span>
+            <span><strong>Desktop notifications</strong></span>
           </label>
           <button type="button" class="btn btn-sm btn-ghost" data-test-alert="macos" ${state.busy ? 'disabled' : ''}>Test</button>
         </div>
@@ -2885,22 +2870,16 @@
         ${renderTextSetup(st)}
 
         ${renderNotificationDrawer('health', 'Tell me if checking stops', e.healthPingUrl ? 'Active' : 'Optional', e.healthPingUrl ? 'badge-success' : 'badge-muted', `
-          <div class="muted text-xs">Paste a check address from Healthchecks.io. It warns you if this Mac stops checking, including when it is asleep or off.</div>
+          <div class="muted text-xs">Paste a check address from Healthchecks.io. It warns you if this computer stops checking, including when it is asleep or off.</div>
           <div>
             <label class="field-label" for="eng-health-url">Check address</label>
             <input class="input mono" id="eng-health-url" placeholder="https://hc-ping.com/..." value="${esc(e.healthPingUrl)}" />
           </div>
         `)}
 
-        <div class="key-form-grid">
-          <div>
-            <label class="field-label" for="eng-own-emails">My other email addresses</label>
-            <input class="input" id="eng-own-emails" placeholder="you@company.com" value="${esc(e.ownEmails)}" />
-          </div>
-          <div>
-            <label class="field-label" for="eng-default-google">Google account to use when a watch doesn’t say</label>
-            <input class="input" id="eng-default-google" placeholder="you@company.com" value="${esc(e.defaultGoogle)}" />
-          </div>
+        <div>
+          <label class="field-label" for="eng-own-emails">My other email addresses</label>
+          <input class="input" id="eng-own-emails" placeholder="you@company.com" value="${esc(e.ownEmails)}" />
         </div>
         <div class="muted text-xs">Messages from your other addresses never count as a reply. Separate them with commas. Inboxes you added are already included.</div>
 
@@ -2917,6 +2896,14 @@
     return (st.availableModels || []).some(m => m.agent === agent)
   }
 
+  const writeUpCommand = (id, key, label, st) => `
+    <div>
+      <label class="field-label" for="${id}">${label}</label>
+      <input class="input mono" id="${id}" placeholder='["ollama","run","llama3.2"]' value="${esc(st.engineConfig[key])}" />
+      ${fieldError(key)}
+      <div class="muted text-xs" style="margin-top:4px;">It gets the watch and the change on its input and prints the report. Watches can’t limit what your own command does.</div>
+    </div>`
+
   function renderModelsTab(st) {
     const noModels = !Array.isArray(st.availableModels) || st.availableModels.length === 0
     return `
@@ -2924,13 +2911,13 @@
         <div class="stack">
           <div>
             <h3 class="section-heading">Summaries</h3>
-            <div class="muted text-xs">Writes the short titles and lines in your list. A small, cheap model is enough. A model running on this Mac works too.</div>
+            <div class="muted text-xs">Writes the short titles and lines in your list. A small, cheap model is enough. A model running on this computer works too.</div>
           </div>
           ${noModels ? `<div class="callout warning text-xs">No connected models were detected. You can still pick <strong>My own command</strong> or <strong>Off</strong>, or connect an agent in Orca and rescan.</div>` : ''}
           <div>
             <label class="field-label" for="set-summarizer">Model</label>
             <select class="select" id="set-summarizer" data-focus-key="set-summarizer">
-              ${renderModelSelectOptions(st.availableModels, st.summarizer, false)}
+              ${renderModelSelectOptions(st.availableModels, st.summarizer, false, 'Off: shorten without a model')}
             </select>
             <div class="muted text-xs" style="margin-top:4px;">Changing this rewrites all current summaries.</div>
           </div>
@@ -2962,22 +2949,24 @@
           <div class="stack">
             <div>
               <h3 class="section-heading">Write-ups</h3>
-              <div class="muted text-xs">When a chat can’t be woken, this model reads the change and writes you a short report. It can’t change anything. Only Claude and Codex can be held to that, so only they are offered.</div>
+              <div class="muted text-xs">When a chat can’t be woken, this model reads the change and writes you a short report. It can’t change anything on this computer or send anything.</div>
             </div>
-            <div class="key-form-grid">
-              <div>
-                <label class="field-label" for="eng-pickup-model">Model</label>
-                <select class="select" id="eng-pickup-model" data-focus-key="eng-pickup-model">
-                  ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupModel, false, true)}
-                </select>
-              </div>
+            <div>
+              <label class="field-label" for="eng-pickup-model">Model</label>
+              <select class="select" id="eng-pickup-model" data-focus-key="eng-pickup-model">
+                ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupModel, false, 'Off: just tell me what changed')}
+              </select>
+            </div>
+            ${st.engineConfig.pickupModel === 'custom' ? writeUpCommand('eng-pickup-cmd', 'pickupCommand', 'Command', st) : ''}
+            ${st.engineConfig.pickupModel === 'off' ? '' : `
               <div>
                 <label class="field-label" for="eng-pickup-backup">If that fails, use</label>
                 <select class="select" id="eng-pickup-backup" data-focus-key="eng-pickup-backup">
-                  ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupBackupModel, true, true)}
+                  ${renderModelSelectOptions(st.availableModels, st.engineConfig.pickupBackupModel, true)}
                 </select>
               </div>
-            </div>
+              ${st.engineConfig.pickupBackupModel === 'custom' ? writeUpCommand('eng-pickup-backup-cmd', 'pickupBackupCommand', 'Backup command', st) : ''}
+            `}
           </div>
 
           <div class="divider"></div>
@@ -2992,7 +2981,7 @@
             <label class="field-label" for="set-agent">Agent</label>
             <select class="select" id="set-agent" data-focus-key="set-agent">
               ${REVISE_AGENTS.filter(a => st.reviseAgent === a || agentIsAvailable(st, a)).map(a =>
-                `<option value="${esc(a)}" ${st.reviseAgent === a ? 'selected' : ''}>${esc(a + (agentIsAvailable(st, a) ? '' : ' (not found on this Mac)'))}</option>`).join('')}
+                `<option value="${esc(a)}" ${st.reviseAgent === a ? 'selected' : ''}>${esc(a + (agentIsAvailable(st, a) ? '' : ' (not found on this computer)'))}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -3058,7 +3047,7 @@
               <strong style="font-size:12.5px;">Background watcher</strong>
               <span class="badge ${st.daemon && st.daemon.running ? 'badge-success' : 'badge-warning'}" style="height:19px;font-size:11px;">${st.daemon ? (st.daemon.running ? 'Running' : st.daemon.job ? 'Stopped' : 'Off') : 'Unknown'}</span>
             </div>
-            <div class="muted text-xs">${esc(st.daemon ? st.daemon.summary : 'Watcher status is not available.')}${st.daemon && st.daemon.summary && !/[.!?]$/.test(st.daemon.summary) ? '.' : ''} It is a macOS background job that checks your watches every 5 minutes while this Mac is awake. It keeps running when Orca is closed, and after the plugin is removed, until you uninstall it here.</div>
+            <div class="muted text-xs">${esc(st.daemon ? st.daemon.summary : 'Watcher status is not available.')}${st.daemon && st.daemon.summary && !/[.!?]$/.test(st.daemon.summary) ? '.' : ''} It is a macOS background job that checks your watches every 5 minutes while this computer is awake. It keeps running when Orca is closed, and after the plugin is removed, until you uninstall it here.</div>
             <div class="row" style="gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm ${st.daemon && st.daemon.running ? '' : 'btn-primary'}" data-action="install-daemon" ${state.busy ? 'disabled' : ''}>
                 ${st.daemon && st.daemon.running ? 'Reinstall &amp; restart watcher' : 'Turn on the background watcher'}
@@ -3360,7 +3349,7 @@
         kind: 'remove-inbox',
         id: removeInbox,
         title: 'Remove this inbox?',
-        body: `This removes ${removeInbox} from Watches and deletes its saved app password from macOS Keychain. Existing watches that use it will stop working.`,
+        body: `This removes ${removeInbox} from Watches and deletes its saved app password from Keychain. Existing watches that use it will stop working.`,
         confirmLabel: 'Remove inbox',
       }
       render()
@@ -3377,7 +3366,7 @@
         kind: 'remove-connector',
         id: removeId,
         title: 'Remove this connector?',
-        body: `This removes ${name} from Watches and removes it from the enabled sources. Its API key stays in macOS Keychain.`,
+        body: `This removes ${name} from Watches and removes it from the enabled sources. Its API key stays in Keychain.`,
         confirmLabel: 'Remove connector',
       }
       render()
@@ -3595,7 +3584,6 @@
       case 'get-apple-tools': void getAppleTools(); break
       case 'setup-inbox': void openSources(true); break
       case 'open-sources': void openSources(false); break
-      case 'mark-done': void runAction('markDone', id); break
       case 'confirm-leave':
         clearAutoSaveTimer()
         state.autoSaveQueued = false
@@ -3820,7 +3808,9 @@
         if (el.id === 'eng-notify-cmd') { state.settings.engineConfig.notifyCmd = el.value; delete state.fieldErrors.notifyCmd; clearFieldErrorDom('notifyCmd'); touched = true }
         if (el.id === 'eng-health-url') { state.settings.engineConfig.healthPingUrl = el.value; touched = true }
         if (el.id === 'eng-own-emails') { state.settings.engineConfig.ownEmails = el.value; touched = true }
-        if (el.id === 'eng-default-google') { state.settings.engineConfig.defaultGoogle = el.value; touched = true }
+        for (const [id, key] of [['eng-pickup-cmd', 'pickupCommand'], ['eng-pickup-backup-cmd', 'pickupBackupCommand']]) {
+          if (el.id === id) { state.settings.engineConfig[key] = el.value; delete state.fieldErrors[key]; clearFieldErrorDom(key); touched = true }
+        }
       }
       if (touched) markSettingsDirty()
     }
@@ -3895,8 +3885,9 @@
         if (el.id === 'eng-alert-default') { state.settings.engineConfig.alertDefault = el.value; markSettingsDirty({ immediate: true }); render(); return }
         if (el.id === 'eng-macos-notify') { state.settings.engineConfig.macosNotify = el.checked; markSettingsDirty({ immediate: true }); return }
         if (el.id === 'eng-orca-wake') { state.settings.engineConfig.orcaWake = el.checked; markSettingsDirty({ immediate: true }); return }
-        if (el.id === 'eng-pickup-model') { state.settings.engineConfig.pickupModel = el.value; markSettingsDirty({ immediate: true }); return }
-        if (el.id === 'eng-pickup-backup') { state.settings.engineConfig.pickupBackupModel = el.value; markSettingsDirty({ immediate: true }); return }
+        if (el.id === 'eng-pickup-model') { state.settings.engineConfig.pickupModel = el.value; markSettingsDirty({ immediate: true }); render(); return }
+        if (el.id === 'eng-pickup-backup') { state.settings.engineConfig.pickupBackupModel = el.value; markSettingsDirty({ immediate: true }); render(); return }
+        if (el.id === 'eng-default-google') { state.settings.engineConfig.defaultGoogle = el.value; markSettingsDirty({ immediate: true }); return }
       }
     }
   })

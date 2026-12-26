@@ -11,7 +11,7 @@ Changes save by themselves. If something can't be saved, the bar at the bottom n
 | Tab | What is there |
 | --- | --- |
 | **Sources** | What agents may use for new watches, inboxes, API keys, your own connectors, and icons. Unticking a source does not stop watches already running. **Hide** only tidies the list. |
-| **Alerts** | How you hear about changes, Mac notifications, Slack, text messages, a warning if checking stops, and which email addresses are yours. |
+| **Alerts** | How you hear about changes, desktop notifications, Slack, text messages, a warning if checking stops, and which email addresses are yours. |
 | **Models** | The models for summaries and write-ups, and the agent that opens for **Revise with agent** and **Guided setup**. |
 | **Display** | The status bar item, and abbreviations for long names. |
 | **Watcher** | Turn the background watcher on, update or uninstall it, and check your sources. |
@@ -74,6 +74,7 @@ These go in `config.json` in the watch folder:
 | Setting | What it does |
 | --- | --- |
 | `"orca_autostart": false` | Don't open Orca to wake a chat |
+| `"pickup_model": "custom"`, `"pickup_command": ["my-command"]` | Your own command for write-ups. It gets the text on its input and prints the note. Also `pickup_backup_model` and `pickup_backup_command` |
 | `"orca_wait_minutes": 20` | How long to wait for Orca before making a write-up |
 | `"phone_translators": [{"match": "text in the command", "cmd": ["/path/to/script"]}]` | For script watches: your script reads the change as JSON and prints the text to send |
 | `"gap_minutes": 20` | How long a silence counts as downtime. It can only be raised above 20 |
@@ -98,7 +99,7 @@ Orca plugin ── panel, status bar, summaries, settings
 | [`INSTRUCTIONS.md`](../INSTRUCTIONS.md) | What an agent needs to know to use Watches |
 | [`tests/`](../tests) | Engine tests, panel checks in a real browser, and the screenshot script |
 
-When no chat takes a change, Claude can also look things up with the read-only connector tools listed in `pickup_tools.json`. Codex uses only the card and the change.
+When no chat takes a change, Claude can also look things up with the read-only connector tools listed in `pickup_tools.json`. Every other model uses only the card and the change. How each agent is kept from acting is in `TEXT_AGENTS` in [`engine/watch.py`](../engine/watch.py).
 
 ## Developing
 

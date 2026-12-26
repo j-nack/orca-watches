@@ -190,7 +190,6 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
     needs: str(listed.needs),
     outcome: str(listed.outcome),
     reportAt: num(listed.report_at) ?? num((rec?.report as { at?: unknown } | undefined)?.at), // an older watcher lists no time; its record has it
-    done: false,
     lastOk: num(listed.last_ok),
     wakeFailed: str(listed.wake_failed),
     waiter: listed.waiter_alive === true,
@@ -659,7 +658,7 @@ export interface ClassifiedModel {
   aliases?: string[]
 }
 
-const AGENT_ORDER: Record<string, number> = { local: 0, claude: 1, codex: 2, gemini: 3, antigravity: 4, grok: 5, opencode: 6 }
+const AGENT_ORDER: Record<string, number> = { local: 0, claude: 1, codex: 2, gemini: 3, antigravity: 4, grok: 5, pi: 6, opencode: 7 }
 const OPENCODE_PROVIDERS: Record<string, { group: string; order: number }> = {
   'opencode-go': { group: 'OpenCode Go', order: 0 },
   opencode: { group: 'OpenCode', order: 1 },

@@ -74,14 +74,14 @@ const REAL_GROUPS = [
     m('opus', 'Opus', 'claude-opus-5-5'), m('sonnet', 'Sonnet', 'claude-sonnet-5-5'),
   ] },
   { agent: 'codex', agentName: 'Codex', models: [m('gpt-6-luna', 'GPT-6-Luna')] },
-  { agent: 'local', agentName: 'On this Mac', models: [m('9931/Qwen3.5-9B-Q4_K_M', 'Qwen3.5-9B-Q4_K_M')] },
+  { agent: 'local', agentName: 'On this computer', models: [m('9931/Qwen3.5-9B-Q4_K_M', 'Qwen3.5-9B-Q4_K_M')] },
 ]
 const ALLOW = ['deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1017', 'deepseek/deepseek-v4.1-flash-1214']
 
 test('model list: each model appears once, grouped by provider, local first', () => {
   const out = classifyAndSortModels(REAL_GROUPS, { openrouterAllow: ALLOW })
   assert.deepEqual(out.map(x => [x.group, x.value]), [
-    ['On this Mac', 'local:9931/Qwen3.5-9B-Q4_K_M'],
+    ['On this computer', 'local:9931/Qwen3.5-9B-Q4_K_M'],
     ['Claude', 'claude:claude-opus-5-5'],
     ['Claude', 'claude:claude-sonnet-5-5'],
     ['Claude', 'claude:claude-opus-5'],

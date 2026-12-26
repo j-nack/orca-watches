@@ -843,6 +843,16 @@ test('settings: a Drive and Chat sign-in serves Sheets, Drive and Chat but is no
   assert.deepEqual(['sheets', 'drive', 'gchat'].map(id => row(id)?.status), ['ready', 'ready', 'ready'])
 })
 
+test('settings: the Google accounts to choose between are the ones that open Sheets, Drive or Chat', async () => {
+  toolHost({}, { google: 'a@work.com, b@work.com, mail@only.com', byService: [
+    'Google sign-ins for Gmail: mail@only.com',
+    'Google sign-ins for Sheets and Drive: a@work.com, b@work.com',
+    'Google sign-ins for Chat: b@work.com',
+  ] })
+  const w = await mountWorker(main, { host: host() })
+  assert.deepEqual((await w.request('watches.getSettings', { refreshTools: true })).googleAccounts, ['a@work.com', 'b@work.com'])
+})
+
 test('settings: Google Chat is not listed without a sign-in that reads it', async () => {
   toolHost({})
   const w = await mountWorker(main, { host: host() })
@@ -1055,7 +1065,7 @@ function summaryMachine(bins: string[], responder: { current: SumRun }) {
     run: async argv => {
       runs.push(argv)
       if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
-      if (/\/(claude|codex|agy|gemini|opencode|grok)$/.test(argv[0])) return responder.current(argv)
+      if (/\/(claude|codex|agy|gemini|opencode|grok|pi)$/.test(argv[0])) return responder.current(argv)
       return { code: 0, stdout: '', stderr: '' }
     },
   })
@@ -1085,6 +1095,35 @@ test('summaries: Antigravity (agy) is called with --model; its old -m flag is re
   await w.deactivate()
 })
 
+test('summaries: every agent runs with its tools blocked, and never with a flag that skips permission', async () => {
+  const cases: Array<[string, string, RegExp]> = [
+    ['agy', 'antigravity:m', /"deny":\["command\(\*\)","write_file\(\*\)"/], ['gemini', 'gemini:m', /--approval-mode plan/],
+    ['opencode', 'opencode:a/m', /^/], ['grok', 'grok:m', /--permission-mode dontAsk --deny Bash/], ['pi', 'pi:a/m', /--no-tools/],
+  ]
+  for (const [bin, id, block] of cases) {
+    const runs = summaryMachine([bin], { current: () => ({ code: 0, stdout: SUMMARY_OK, stderr: '' }) })
+    const w = await mountWorker(main, { host: sumHost({ summarizer: id, summarizerBackup: 'none' }) })
+    await w.request('watches.list', { fresh: true })
+    await settle(runs, new RegExp(`/${bin}$`))
+    const line = runs.filter(r => r[0].endsWith('/' + bin)).at(-1)!.join(' ')
+    assert.match(line, block, bin)
+    assert.ok(!/skip-permissions|yolo|always-approve|--auto\b|--approve\b/.test(line), line)
+    await w.deactivate()
+  }
+})
+
+test('summaries: with nothing chosen and no Claude, an agent that is here writes them', async () => {
+  const runs = summaryMachine(['agy'], { current: () => ({ code: 0, stdout: SUMMARY_OK, stderr: '' }) })
+  const w = await mountWorker(main, { host: sumHost({ summarizerBackup: 'none' }) })
+  await w.request('watches.list', { fresh: true })
+  await settle(runs, /\/agy$/)
+  const agy = runs.filter(r => r[0].endsWith('/agy'))
+  assert.equal(agy.length, 1)
+  assert.ok(!agy[0].includes('--model'))
+  assert.equal((await w.request('watches.getSettings', {})).summarizer, '')
+  await w.deactivate()
+})
+
 test('summaries: no agy on the machine means no command is run (the Gemini CLI does not know Antigravity model ids) and the row says so', async () => {
   const responder = { current: (() => ({ code: 0, stdout: SUMMARY_OK, stderr: '' })) as SumRun }
   const runs = summaryMachine(['gemini'], responder)
@@ -1094,7 +1133,7 @@ test('summaries: no agy on the machine means no command is run (the Gemini CLI d
   assert.equal(runs.filter(r => r[0].endsWith('/gemini')).length, 0)
   const b = await w.request('watches.list', { fresh: true })
   assert.equal(b.rows[0].summary, null)
-  assert.match(b.rows[0].summaryError ?? '', /no summary model/i)
+  assert.match(b.rows[0].summaryError ?? '', /no agent or model was found/i)
   await w.deactivate()
 })
 
@@ -1186,7 +1225,7 @@ function modelsMachine(opts: { bins: string[]; files?: Record<string, string>; l
 }
 const PI_MODELS = { '/home/test/.pi/agent/models.json': JSON.stringify({ providers: { llamacpp: { baseUrl: 'http://127.0.0.1:9931/v1' }, cloud: { baseUrl: 'https://api.example.com:4443/v1' } } }) }
 
-test('models: a model server running on this Mac is offered, including one on a port named in Pi', async () => {
+test('models: a model server running on this computer is offered, including one on a port named in Pi', async () => {
   const runs = modelsMachine({ bins: ['claude'], agents: ['claude'], files: PI_MODELS, local: { 9931: ['Qwen-9B', 'nomic-embed-text'], 11434: ['llama3.2'] } })
   const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }) })
   const st = await w.request('watches.getSettings', { refreshTools: true })
@@ -1195,8 +1234,8 @@ test('models: a model server running on this Mac is offered, including one on a 
   await w.deactivate()
 })
 
-test('models: an agent whose command is not on this Mac, or that summaries cannot run, is not listed', async () => {
-  modelsMachine({ bins: ['claude'], agents: ['claude', 'grok', 'codex', 'cursor'] })
+test('models: an agent whose command is not on this computer, or that summaries cannot run, is not listed', async () => {
+  modelsMachine({ bins: ['claude'], agents: ['claude', 'grok', 'codex', 'cursor', 'pi'] })
   const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }) })
   const st = await w.request('watches.getSettings', { refreshTools: true })
   assert.deepEqual([...new Set(st.availableModels.map(x => x.agent))], ['claude'])

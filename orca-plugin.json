@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "watches",
   "name": "Watches",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Your agent waits for an email reply, a review or a file change without using AI. Watches checks every few minutes and wakes the Orca chat when something changes. macOS only; adds a background job when you ask.",
   "engines": {
     "orca": ">=1.4.291"

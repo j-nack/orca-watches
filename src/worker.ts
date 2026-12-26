@@ -280,7 +280,6 @@ async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
       row.summary = s?.s ? shorten(row, s.s) : null
       if (!s?.s && s?.err) row.summaryError = s.err
       row.name = names[row.id] ?? ''
-      row.done = !!row.needs && doneReports[row.id] === (row.reportAt ?? 0)
       rows.push(row)
     }
     cards = next
@@ -312,7 +311,6 @@ async function statusBar(orca: OrcaWorkerApi, b: Board): Promise<void> {
   const hidden = await hiddenIds(orca)
   const c = counts(b.rows, hidden)
   const broken = b.rows.filter(r => r.status === 'open' && r.fails >= 6 && !hidden.includes(r.id)).length
-  const needing = b.rows.filter(r => r.needs && !r.done && !hidden.includes(r.id)).length
   const cutoff = Math.max(Date.now() - 86_400_000, seenChangedAt)
   const recent = b.rows.filter(r => r.bucket === 'changed' && (r.fired ?? 0) * 1000 > cutoff && !hidden.includes(r.id)).length
   const ps = await panelSettings(orca)
@@ -326,15 +324,10 @@ async function statusBar(orca: OrcaWorkerApi, b: Board): Promise<void> {
   } else if (recent) {
     text = `${text} · ${recent} new`
   }
-  // What the person must do comes first, and takes the place of the count of plain news.
-  const you = `${needing} need${needing === 1 ? 's' : ''} you`
-  if (needing && format === 'full') text = `${you} · ${c.waiting} waiting`
-  else if (needing && format === 'compact') text = `${you} · ${c.waiting}`
-
   // Watches stays monochrome like Orca's own chrome; counts and tooltip carry the state.
   const tone = 'neutral' as const
 
-  const tooltip = [needing ? you : '', `${c.waiting} waiting`, recent ? `${recent} unread change${recent === 1 ? '' : 's'}` : '', broken ? `${broken} can’t be checked` : '',
+  const tooltip = [`${c.waiting} waiting`, recent ? `${recent} unread change${recent === 1 ? '' : 's'}` : '', broken ? `${broken} can’t be checked` : '',
     c.waiting && b.watcher.state !== 'on' ? 'the background watcher is off' : '']
     .filter(Boolean).join(' · ')
   try {
@@ -382,7 +375,6 @@ let generation = 0
 let names: Record<string, string> = {}
 let renames: (RenameExample & { at: string; id: string })[] = []
 /** Watch id -> the time of the report the person marked done. */
-let doneReports: Record<string, number> = {}
 /** Summaries and abbreviations are loaded before anything is hashed or shown. */
 let ready: Promise<void> = Promise.resolve()
 const RETRY_MS = 60 * 60 * 1000
@@ -456,7 +448,7 @@ async function setting(orca: OrcaWorkerApi, key: string): Promise<unknown> {
 // Orca keeps a plugin's choices in its own folder. A copy goes to the watch folder, so a
 // reinstall (or a copy installed from another place) starts where the last one left off.
 
-const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'doneReports', 'iconOverrides', 'hidden', 'listDisplay', 'groupBy', 'sort', 'pinned'] as const
+const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden', 'listDisplay', 'groupBy', 'sort', 'pinned'] as const
 const SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat'] as const
 const SETTING_DEFAULTS: Record<string, string> = {
   summarizer: 'haiku',
@@ -535,8 +527,6 @@ async function loadSummaryState(orca: OrcaWorkerApi): Promise<void> {
   sums = v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as Stored) : {}
   const n = await safe(() => orca.storage.get('names'), null, orca)
   names = n && typeof n === 'object' && !Array.isArray(n) ? (n as Record<string, string>) : {}
-  const dn = await safe(() => orca.storage.get('doneReports'), null, orca)
-  doneReports = dn && typeof dn === 'object' && !Array.isArray(dn) ? (dn as Record<string, number>) : {}
   const l = await safe(() => orca.storage.get('renameLog'), null, orca)
   renames = Array.isArray(l) ? (l as unknown as typeof renames) : []
   const ic = await safe(() => orca.storage.get('iconOverrides'), null, orca)
@@ -633,10 +623,34 @@ async function fillRepoCache(wss: Workspace[]): Promise<void> {
 }
 
 function findBin(name: string): string {
-  for (const p of [join(deps.home, '.local', 'bin', name), `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`]) {
+  const mine = ['.local', '.opencode', '.grok', '.bun', '.npm-global'].map(d => join(deps.home, d, 'bin', name))
+  for (const p of [mine[0], `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, ...mine.slice(1)]) {
     if (deps.exists(p)) return p
   }
   return ''
+}
+
+// The text a model gets comes from outside, so an agent runs with its tools blocked by its own documented option, never
+// with one that skips permission prompts. The same blocks as TEXT_AGENTS in engine/watch.py, where write-ups are made.
+const AGY_BLOCKED = JSON.stringify({ permissions: { deny: ['command', 'write_file', 'read_file', 'read_url', 'execute_url', 'download_url', 'mcp'].map(k => `${k}(*)`) } })
+// "permissions" is OpenCode 2's name for it, "permission" is OpenCode 1's.
+const OPENCODE_BLOCKED = JSON.stringify({ permissions: [{ action: '*', resource: '*', effect: 'deny' }], permission: { '*': 'deny' } })
+const GROK_BLOCKED = ['Bash', 'Edit', 'Read', 'Grep', 'MCPTool', 'WebFetch', 'WebSearch'].flatMap(t => ['--deny', t])
+
+/** OpenCode 2 shares one server between runs, and ours needs its own to be blocked. OpenCode 1 does not know the option. */
+let opencodeAlone: boolean | null = null
+async function learnOpencode(id: string): Promise<void> {
+  const exe = id.startsWith('opencode:') && opencodeAlone === null ? findBin('opencode') : ''
+  if (!exe) return
+  const told = await deps.run([exe, 'run', '--help'], 20_000).catch(() => null)
+  if (told) opencodeAlone = `${told.stdout}${told.stderr}`.includes('--standalone')
+}
+
+/** What writes summaries when nothing was chosen: Claude when it is here, else the first agent found, with its own usual model. */
+function agentHere(): string {
+  if (findBin('claude')) return 'haiku'
+  const a = Object.keys(AGENT_BINS).find(x => findBin(AGENT_BINS[x]))
+  return a ? `${a}:` : ''
 }
 
 function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: string[]; input?: string; env?: Record<string, string> } | null {
@@ -657,28 +671,35 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
   const sep = model.indexOf(':')
   const agent = sep > 0 ? model.slice(0, sep) : 'claude'
   const modelId = sep > 0 ? model.slice(sep + 1) : model
-  if (!modelId) return null
+  // Without a model name an agent uses its own usual one.
+  if (!modelId && (agent === 'claude' || agent === 'local')) return null
+  const pick = (flag: string) => (modelId ? [flag, modelId] : [])
 
   if (agent === 'codex') {
     const exe = findBin('codex')
     if (!exe) return null
-    return { argv: [exe, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', modelId, '-'], input: prompt }
+    return { argv: [exe, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', ...pick('-m'), '-'], input: prompt }
   }
   if (agent === 'gemini') {
     const exe = findBin('gemini')
     if (!exe) return null
     // The Gemini CLI does not load ~/.gemini/.env (where its key lives) from a folder it does not trust; the summary folder is our own empty one.
-    return { argv: [exe, '-p', prompt, '-m', modelId], env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' } }
+    return { argv: [exe, '-p', prompt, ...pick('-m'), '--approval-mode', 'plan', '--allowed-mcp-server-names', 'none', '-e', 'none'], env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' } }
   }
   if (agent === 'opencode') {
     const exe = findBin('opencode')
     if (!exe) return null
-    return { argv: [exe, 'run', '-m', modelId, prompt] }
+    return { argv: [exe, 'run', ...(opencodeAlone ? ['--standalone'] : []), ...pick('-m'), prompt], env: { OPENCODE_CONFIG_CONTENT: OPENCODE_BLOCKED } }
   }
   if (agent === 'grok') {
     const exe = findBin('grok')
     if (!exe) return null
-    return { argv: [exe, '-p', prompt, '-m', modelId] }
+    return { argv: [exe, '-p', prompt, ...pick('-m'), '--permission-mode', 'dontAsk', ...GROK_BLOCKED, '--disable-web-search', '--no-subagents', '--sandbox', 'read-only'] }
+  }
+  if (agent === 'pi') {
+    const exe = findBin('pi')
+    if (!exe) return null
+    return { argv: [exe, '-p', '--no-session', '--no-tools', '--no-mcp', '--no-extensions', '--no-skills', '--no-context-files', ...pick('--model'), prompt] }
   }
   if (agent === 'local') {
     // A model server on this Mac that speaks the OpenAI API (Ollama, LM Studio, llama.cpp). Only ever 127.0.0.1.
@@ -691,7 +712,7 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
     // agy takes --model (it has no -m). The Gemini CLI does not know Antigravity model ids, so there is no fallback to it.
     const exe = findBin('agy')
     if (!exe) return null
-    return { argv: [exe, '-p', prompt, '--model', modelId] }
+    return { argv: [exe, '-p', prompt, ...pick('--model'), '--sandbox', '--settings', AGY_BLOCKED] }
   }
   const exe = findBin('claude')
   if (!exe) return null
@@ -703,11 +724,13 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
 /** Returns [primary, backup?] commands to try in order. */
 async function summarizerChain(orca: OrcaWorkerApi, prompt: string): Promise<{ id: string; argv: string[]; input?: string; env?: Record<string, string> }[]> {
   const ps = await panelSettings(orca)
-  const primaryId = String(ps.summarizer ?? 'haiku')
+  const primaryId = String(ps.summarizer || agentHere())
   if (primaryId === 'off') return []
   const primaryCustom = ps.summarizerCommand
   const backupId = String(ps.summarizerBackup ?? 'none')
   const backupCustom = ps.summarizerBackupCommand
+  await learnOpencode(primaryId)
+  await learnOpencode(backupId)
 
   const chain: { id: string; argv: string[]; input?: string; env?: Record<string, string> }[] = []
   const p = modelArgv(primaryId, primaryCustom, prompt)
@@ -798,8 +821,8 @@ async function summarizeMissing(orca: OrcaWorkerApi): Promise<void> {
     if (Array.isArray(await safe(() => orca.storage.get(FIXTURE), null))) return // check scenarios never call a model
     if (gen !== generation) return
     // No model command at all (binary missing, bad custom command): say so on each row instead of "on its way". "Off" is the person's choice, not a failure.
-    if (String((await panelSettings(orca)).summarizer ?? 'haiku') !== 'off' && (await summarizerChain(orca, '')).length === 0) {
-      const why = 'no summary model command was found on this Mac'
+    if (String((await panelSettings(orca)).summarizer ?? '') !== 'off' && (await summarizerChain(orca, '')).length === 0) {
+      const why = 'no agent or model was found on this computer'
       let marked = false
       for (const r of last.rows) {
         const s = sums[r.id]
@@ -1028,7 +1051,7 @@ interface BuiltinToolSpec {
   keyName?: string
   /** Ready through a saved Google sign-in that serves this. */
   needsGoogle?: 'gmail' | 'drive' | 'chat'
-  /** Ready through an existing GitHub CLI (gh) login on this Mac. */
+  /** Ready through an existing GitHub CLI (gh) login on this computer. */
   needsGh?: boolean
   description: string
   setupHint: string
@@ -1072,13 +1095,13 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
     name: 'ClickUp',
     keyName: 'CLICKUP_API_TOKEN',
     description: 'Watches ClickUp tasks for new comments, status moves, assignee changes, or description edits via direct API polling.',
-    setupHint: 'Direct API key in macOS Keychain (faster and more reliable than an MCP connector). Create at ClickUp → avatar → Settings → Apps → API Token.',
+    setupHint: 'Direct API key in Keychain (faster and more reliable than an MCP connector). Create at ClickUp → avatar → Settings → Apps → API Token.',
   },
   {
     id: 'github',
     name: 'GitHub',
     needsGh: true,
-    description: 'Watches GitHub issues and pull requests for new comments, reviews, review comments, state/label/assignee changes, and CI check results through the GitHub CLI login on this Mac.',
+    description: 'Watches GitHub issues and pull requests for new comments, reviews, review comments, state/label/assignee changes, and CI check results through the GitHub CLI login on this computer.',
     setupHint: 'Uses your existing GitHub CLI login — no key is copied. If it is not signed in, run `gh auth login` in Terminal. Agents pass `--source github --repo OWNER/NAME --issue NUMBER` (issue or pull request; optionally `--rule any|status|comment|review|checks`).',
   },
   {
@@ -1086,14 +1109,14 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
     name: 'Quo',
     keyName: 'QUO_API_KEY',
     description: 'Watches Quo (OpenPhone) conversations for incoming texts, missed calls, or new contacts.',
-    setupHint: 'Direct API key in macOS Keychain. Create at Quo → Settings → Integrations → API (admin access required).',
+    setupHint: 'Direct API key in Keychain. Create at Quo → Settings → Integrations → API (admin access required).',
   },
   {
     id: 'slack',
     name: 'Slack',
     keyName: 'WATCH_SLACK_READ_TOKEN',
     description: 'Watches private Slack channels and threads for teammate replies (ignoring your own and bot messages by default).',
-    setupHint: 'Uses a Slack bot or user read token saved in macOS Keychain. Invite the bot to any private channel you want to watch.',
+    setupHint: 'Uses a Slack bot or user read token saved in Keychain. Invite the bot to any private channel you want to watch.',
   },
   {
     id: 'cubby',
@@ -1107,21 +1130,21 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
     name: 'Google Sheets',
     needsGoogle: 'drive',
     description: 'Watches a Google Sheet (or cell range) for edits made by teammates.',
-    setupHint: 'Uses a Google sign-in already saved on this Mac, such as the one from a Google Workspace MCP server.',
+    setupHint: 'Uses a Google sign-in already saved on this computer, such as the one from a Google Workspace MCP server.',
   },
   {
     id: 'drive',
     name: 'Google Drive',
     needsGoogle: 'drive',
     description: 'Watches a Google Drive folder for newly uploaded files or a single file for revisions.',
-    setupHint: 'Uses a Google sign-in already saved on this Mac, such as the one from a Google Workspace MCP server.',
+    setupHint: 'Uses a Google sign-in already saved on this computer, such as the one from a Google Workspace MCP server.',
   },
   {
     id: 'gchat',
     name: 'Google Chat',
     needsGoogle: 'chat',
     description: 'Watches a Google Chat space, direct message or thread for replies (ignoring your own and bot messages by default).',
-    setupHint: 'Uses a Google sign-in with Chat access already saved on this Mac, such as the one from a Google Workspace MCP server.',
+    setupHint: 'Uses a Google sign-in with Chat access already saved on this computer, such as the one from a Google Workspace MCP server.',
   },
   {
     id: 'command',
@@ -1222,9 +1245,10 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   // Google sign-ins by what they were granted: a Drive-only one must not show as an inbox.
   const google = parsedSetup.googleServices
     ?? { gmail: parsedSetup.googleAccounts, drive: parsedSetup.googleAccounts, chat: [] as string[] }
-  // Chat only for someone with a sign-in that can read it.
+  // Google's own sources only for someone with a sign-in that can read them, or a watch that already does.
   const builtins = BUILTIN_TOOLS.filter(t => (t.id !== 'cubby' || showCubby) && (t.id !== 'quo' || showQuo)
-    && (t.id !== 'gchat' || google.chat.length > 0))
+    && (!t.needsGoogle || t.id === 'gmail' || google[t.needsGoogle].length > 0
+      || last.rows.some(r => r.source === t.id && r.status === 'open')))
 
   const directInboxes = google.gmail.map(e => e.toLowerCase())
   const composioGmail = [...new Set([
@@ -1319,7 +1343,7 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
     if (transport === 'command' && !startable.has(name)) {
       status = 'online-only'
       statusNote = 'Not available to the background watcher. Add it to Claude Code to watch it.'
-      description = 'A connector on this Mac that only Orca knows about. The background watcher starts connectors from Claude Code’s own list.'
+      description = 'A connector on this computer that only Orca knows about. The background watcher starts connectors from Claude Code’s own list.'
       setupHint = 'Add the same server to Claude Code (its user settings, ~/.claude.json), then press ⟳ at the top.'
     }
 
@@ -1327,7 +1351,7 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
       keyName = 'COMPOSIO_CONSUMER_KEY'
       hasKey = parsedSetup.savedKeys.has('COMPOSIO_CONSUMER_KEY')
       description = 'Multi-app connector platform (email, messaging, tasks, and other connected apps) using your saved Composio consumer key.'
-      setupHint = 'Save your Composio consumer key in macOS Keychain (Composio dashboard → Connect → consumer key).'
+      setupHint = 'Save your Composio consumer key in Keychain (Composio dashboard → Connect → consumer key).'
       const savedSubs = toolConfig.enabledSubItems[id]
       const hasSubChoice = Array.isArray(savedSubs)
       const subSet = new Set(savedSubs ?? [])
@@ -1390,9 +1414,9 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
       enabled: isEnabled(ct.id),
       description: ct.url
         ? `Your API connector. Watches ${ct.url} and fires when the answer changes. Agents use: --source api --connector ${slug}`
-        : `Custom API key (${ct.keyName}) saved in macOS Keychain under orca-watches for agents and custom script watches.`,
+        : `Custom API key (${ct.keyName}) saved in Keychain under orca-watches for agents and custom script watches.`,
       setupHint: ct.keyName
-        ? `Stored in macOS Keychain as ${ct.keyName} (service orca-watches). Click Update API key to replace it.`
+        ? `Stored in Keychain as ${ct.keyName} (service orca-watches). Click Update API key to replace it.`
         : 'No key needed.',
       ...(ct.keyName ? { keyName: ct.keyName, hasKey: true } : {}),
     })
@@ -1415,7 +1439,7 @@ const GEMINI_CLI_FALLBACK_MODELS: { id: string; label: string }[] = [
 ]
 
 /** The command each agent's models are run with; an agent not listed here cannot write summaries. */
-const AGENT_BINS: Record<string, string> = { claude: 'claude', codex: 'codex', gemini: 'gemini', opencode: 'opencode', grok: 'grok', antigravity: 'agy' }
+const AGENT_BINS: Record<string, string> = { claude: 'claude', codex: 'codex', gemini: 'gemini', opencode: 'opencode', grok: 'grok', antigravity: 'agy', pi: 'pi' }
 
 async function readJson(path: string): Promise<any> {
   try { return JSON.parse((await deps.readText(path)) ?? '') } catch { return null }
@@ -1505,13 +1529,10 @@ async function scanModels(): Promise<ModelOption[]> {
     if (findBin('codex')) groups.push({ agent: 'codex', agentName: 'Codex', models: [{ id: 'gpt-6-luna', label: 'GPT-6-Luna' }] })
     if (geminiOk) groups.push({ agent: 'gemini', agentName: 'Gemini', models: GEMINI_CLI_FALLBACK_MODELS })
   }
-  if (local.length) groups.push({ agent: 'local', agentName: 'On this Mac', models: local })
+  if (local.length) groups.push({ agent: 'local', agentName: 'On this computer', models: local })
 
   return classifyAndSortModels(groups, { openrouterAllow })
 }
-
-// Neither of these ever wrote anything: an older version offered them by mistake.
-const NO_WRITER = ['custom', 'off', 'none']
 
 async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daemon: DaemonStatus; engineConfig: AlertAndEngineConfig }> {
   const homeDir = watchHome()
@@ -1545,8 +1566,10 @@ async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daem
     ownEmails: ownEmailsArr.join(', '),
     defaultGoogle: typeof cfg.default_google === 'string' ? cfg.default_google : '',
     orcaWake: cfg.orca_wake !== false,
-    pickupModel: typeof cfg.pickup_model === 'string' && cfg.pickup_model && !NO_WRITER.includes(cfg.pickup_model) ? cfg.pickup_model : 'sonnet',
-    pickupBackupModel: typeof cfg.pickup_backup_model === 'string' && cfg.pickup_backup_model && !NO_WRITER.includes(cfg.pickup_backup_model) ? cfg.pickup_backup_model : 'none',
+    pickupModel: typeof cfg.pickup_model === 'string' ? (cfg.pickup_model === 'none' ? 'off' : cfg.pickup_model) : '',
+    pickupCommand: asCmd(cfg.pickup_command),
+    pickupBackupModel: typeof cfg.pickup_backup_model === 'string' && cfg.pickup_backup_model && cfg.pickup_backup_model !== 'off' ? cfg.pickup_backup_model : 'none',
+    pickupBackupCommand: asCmd(cfg.pickup_backup_command),
   }
 
   return { daemon: { installed, running, job, homeDir, summary }, engineConfig }
@@ -1564,7 +1587,7 @@ async function getSettings(orca: OrcaWorkerApi): Promise<WatchSettingsState> {
   const parsedSetup = setupRes.code === 0 ? parseSetupStatus(setupRes.stdout) : { savedKeys: new Set<string>(), googleAccounts: [] }
   const { daemon, engineConfig } = await readDaemonAndEngineConfig(parsedSetup.savedKeys)
   return {
-    summarizer: (typeof summarizer === 'string' && summarizer ? summarizer : 'haiku') as SummaryModelId,
+    summarizer: (typeof summarizer === 'string' && summarizer ? summarizer : '') as SummaryModelId,
     summarizerCommand: typeof summarizerCommand === 'string' ? summarizerCommand : '',
     summarizerBackup: (typeof summarizerBackup === 'string' && summarizerBackup ? summarizerBackup : 'none') as BackupModelId,
     summarizerBackupCommand: typeof summarizerBackupCommand === 'string' ? summarizerBackupCommand : '',
@@ -1575,6 +1598,7 @@ async function getSettings(orca: OrcaWorkerApi): Promise<WatchSettingsState> {
     iconOverrides: { ...iconOverrides },
     tools: scanned.tools,
     availableModels,
+    googleAccounts: [...new Set([...(parsedSetup.googleServices?.drive ?? parsedSetup.googleAccounts), ...(parsedSetup.googleServices?.chat ?? [])])],
     detectedClis: { claude: !!findBin('claude'), codex: !!findBin('codex'), gemini: !!findBin('gemini') },
     daemon,
     engineConfig,
@@ -1668,16 +1692,6 @@ function allow(orca: OrcaWorkerApi, tool: string, sub = ''): Promise<boolean> {
 const CAN_WATCH = 'Agents can now watch it.'
 const TICK_IT = 'Tick it under Sources to let agents watch it.'
 
-async function markDone(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
-  const r = row(id)
-  if (!r?.needs) return { ok: false, message: 'That watch is not asking for anything.' }
-  const listedIds = new Set(last.rows.map(x => x.id)) // watches that left the list leave this too
-  doneReports = { ...Object.fromEntries(Object.entries(doneReports).filter(([k]) => listedIds.has(k))), [id]: r.reportAt ?? 0 }
-  await orca.storage.set('doneReports', doneReports as never)
-  await refresh(orca, true)
-  return { ok: true, message: 'Done. It shows again if the chat asks for something else.' }
-}
-
 async function setIcon(
   orca: OrcaWorkerApi,
   input: { toolKey: string; iconId: string },
@@ -1701,7 +1715,7 @@ async function saveKeyToKeychain(keyName: string, rawSecret: string, label?: str
   const escapedSecret = secret.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   const secLine = `add-generic-password -U -s orca-watches -a ${keyName} -w "${escapedSecret}"\n`
   const saveRes = await deps.run(['/usr/bin/security', '-i'], 30_000, { input: secLine })
-  if (saveRes.code !== 0) return { ok: false, message: 'macOS Keychain refused to save the key.' }
+  if (saveRes.code !== 0) return { ok: false, message: 'Keychain refused to save the key.' }
   if (deps.exists(join(deps.home, '.claude', 'watch'))) {
     // Keep legacy vaulta-watch Keychain service in sync for users who still have an older ~/.claude/watch daemon.
     const legacyLine = `add-generic-password -U -s vaulta-watch -a ${keyName} -w "${escapedSecret}"\n`
@@ -1765,7 +1779,7 @@ async function setupCustomKeyInternal(
   if (typeof rawSecret === 'string') {
     secret = rawSecret
   } else {
-    const prompt = `Copy your ${toolName} API key (${keyName}) to the clipboard and click Use Clipboard, or type it below and click Save. It is saved in macOS Keychain on this Mac only; agents never see it.`
+    const prompt = `Copy your ${toolName} API key (${keyName}) to the clipboard and click Use Clipboard, or type it below and click Save. It is saved in Keychain on this computer only; agents never see it.`
     const escaped = prompt.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
     const askRes = await deps.run([
       '/usr/bin/osascript',
@@ -2108,8 +2122,9 @@ async function saveEngineConfig(patch: Partial<AlertAndEngineConfig>): Promise<O
     const v = patch.healthPingUrl.trim()
     if (v) cfg.health_ping_url = v; else delete cfg.health_ping_url
   }
-  if (typeof patch.pickupModel === 'string' && patch.pickupModel.trim()) {
-    cfg.pickup_model = patch.pickupModel.trim()
+  if (typeof patch.pickupModel === 'string') {
+    const v = patch.pickupModel.trim()
+    if (v) cfg.pickup_model = v; else delete cfg.pickup_model
   }
   if (typeof patch.pickupBackupModel === 'string') {
     const v = patch.pickupBackupModel.trim()
@@ -2129,12 +2144,9 @@ async function saveEngineConfig(patch: Partial<AlertAndEngineConfig>): Promise<O
       return `${field} must be a valid JSON array of strings`
     }
   }
-  if (typeof patch.phoneCmd === 'string') {
-    const err = parseCmdField(patch.phoneCmd, 'phone_cmd')
-    if (err) return { ok: false, message: err }
-  }
-  if (typeof patch.notifyCmd === 'string') {
-    const err = parseCmdField(patch.notifyCmd, 'notify_cmd')
+  for (const [raw, field] of [[patch.phoneCmd, 'phone_cmd'], [patch.notifyCmd, 'notify_cmd'],
+    [patch.pickupCommand, 'pickup_command'], [patch.pickupBackupCommand, 'pickup_backup_command']] as const) {
+    const err = typeof raw === 'string' ? parseCmdField(raw, field) : null
     if (err) return { ok: false, message: err }
   }
 
@@ -2461,7 +2473,6 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.listTargets', async () => listTargets(orca))
   orca.panels.handle('watches.reassign', async input => reassignWatch(orca, input))
   orca.panels.handle('watches.markSeen', async () => markSeen(orca))
-  orca.panels.handle('watches.markDone', async ({ id }) => kept(() => markDone(orca, id)))
   orca.panels.handle('watches.getAppleTools', async () => getAppleTools())
 
   orca.commands.register('watches.show', async () => showPanel())

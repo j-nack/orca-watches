@@ -40,7 +40,7 @@ window.orca.plugin.request = async (type, input) => {
     const mail = s.tools.find(t => t.id === 'gmail')
     mail.children = [{ id: 'inbox:ops', label: 'ops@example.com', detail: 'Apple Mail', enabled: true, removable: true }, { id: 'inbox:hello', label: 'hello@example.com', detail: 'App password', enabled: true, removable: true }]
     s.tools.splice(2, 0, { id: 'github', name: 'GitHub', kind: 'builtin', status: 'ready', statusNote: 'GitHub CLI login', enabled: true, description: 'Watches issues and pull requests.', setupHint: 'Uses gh.' })
-    s.tools = s.tools.filter(t => !t.hidden)
+    s.tools = s.tools.filter(t => !t.hidden && !['sheets', 'drive'].includes(t.id))
     return s
   }
   return baseReq(type, input)

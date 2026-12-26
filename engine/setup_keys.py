@@ -1,4 +1,4 @@
-"""watch setup: save the keys watches need into this Mac's login Keychain, show what is
+"""watch setup: save the keys watches need into this computer's login Keychain, show what is
 saved, list the inboxes the Composio key opens, and record the user's own details.
 Nothing here ever prints a key. A key goes in through the hidden-answer box and out to
 the Keychain on the standard input of `security -i`, never in a command line."""
@@ -52,7 +52,7 @@ KNOWN_KEYS = {
     "QUO_API_KEY": ("Quo key (only for Quo admins)", "Quo: Settings > Integrations > API (admins only)"),
     "CUBBY_READONLY_API_KEY": ("Cubby read-only key", "Cubby: Settings > API keys (a read-only one)"),
     "COMPOSIO_CONSUMER_KEY": ("Composio key", "Composio: dashboard > Connect > your consumer key"),
-    "ALERT_BOT_TOKEN": ("Slack Alert Bot token (xoxb-...)", "Slack API: Your App > OAuth & Permissions > Bot User OAuth Token (chat:write)"),
+    "ALERT_BOT_TOKEN": ("Slack bot token (xoxb-...)", "Slack API: Your App > OAuth & Permissions > Bot User OAuth Token (chat:write)"),
     "WATCH_SLACK_READ_TOKEN": ("Slack Watch Reader token (xoxp-...)", "Slack API: Your App > OAuth & Permissions > User OAuth Token (channels:history, groups:history, im:history)"),
 }
 
@@ -122,7 +122,7 @@ def cmd_ask(a):
         return 1
     label, where = KNOWN_KEYS[name]
     value = ask_hidden(f"Copy your {label} to the clipboard and click Use Clipboard, or type it below and click Save.\n"
-                       f"It is saved in macOS Keychain on this Mac only; agents never see it.\n\n"
+                       f"It is saved in Keychain on this computer only; agents never see it.\n\n"
                        f"Where to make it: {where}")
     if value is None:
         print("NOT SAVED  the box was closed without saving")
