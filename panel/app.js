@@ -2479,8 +2479,9 @@
           <label class="field-label" for="mail-via">How should Watches read it?</label>
           <select class="select" id="mail-via">
             <option value="imap" ${m.via === 'imap' ? 'selected' : ''}>App password</option>
-            <option value="apple-mail" ${m.via === 'apple-mail' ? 'selected' : ''}>Mail app (Outlook)</option>
+            <option value="apple-mail" ${m.via === 'apple-mail' ? 'selected' : ''}>Mail app</option>
           </select>
+            <div class="muted text-xs">Outlook and Microsoft 365 need the Mail app.</div>
         </div>
         <div>
           <label class="field-label" for="mail-address">Email address</label>

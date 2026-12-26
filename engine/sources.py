@@ -314,7 +314,7 @@ class GoogleLogin:
             if service and self.email in google_logins():
                 raise SourceError(f"the saved Google login for {self.email} does not include "
                                   f"{GOOGLE_SERVICE_NAMES[service]} access; sign in again and allow it")
-            raise SourceError(f"cannot read the saved Google login for {self.email}: none is saved on this Mac")
+            raise NotSetUp(f"cannot read the saved Google login for {self.email}: none is saved on this Mac")
         try:
             with open(self.path) as f:
                 self.cred = json.load(f)

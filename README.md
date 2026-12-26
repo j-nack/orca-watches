@@ -97,7 +97,7 @@ Texts are off unless you set up **Text messages** in **Alerts** and also choose 
 | Problem | What to do |
 | --- | --- |
 | **A source says "Needs setup"** | Watches settings → **Watcher** → **Check my sources**, then fix what the report names. |
-| **An inbox won't add** | Use an app password, not your normal password. Outlook and Microsoft 365 need **Mail app (Outlook)**, with Mail open. |
+| **An inbox won't add** | Use an app password, not your normal password. Outlook and Microsoft 365 need **Mail app**, with Mail open. |
 | **Summaries are missing** | Watches settings → **Models**: choose a model you have, or **Off**. |
 | **"Your settings file is damaged"** | Watches won't overwrite it. Ask an agent to repair the file named in the message. |
 | **You want to know if checking stops** | Watches settings → **Alerts** → **Tell me if checking stops**. |

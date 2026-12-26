@@ -2873,7 +2873,7 @@ def cmd_uninstall(a):
 def check_sheets():
     login = S.GoogleLogin(S.default_google("drive"), "drive")
     for watch in all_watches():
-        if watch.get("source") != "sheets":
+        if watch.get("source") != "sheets" or watch.get("status") != "open":   # an ended watch's sheet may be long gone
             continue
         source = S.Sheets(watch.get("target") or {})
         sheet = source.target.get("spreadsheet")

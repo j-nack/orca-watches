@@ -2127,7 +2127,7 @@ label.row > .tool-checkbox { flex: none; margin-top: 1px; }
 .setup { padding: 4px 2px 12px; gap: 14px; }
 .setup-title { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
 .setup-step { padding: 10px 12px; border: 1px solid var(--w-border); border-radius: 8px; }
-.setup-done { color: var(--w-muted-fg, inherit); }
+.setup-done { overflow-wrap: anywhere; }
 .setup-quote { padding-left: 8px; border-left: 2px solid var(--w-border); }
 
 /* Watches that need the person */

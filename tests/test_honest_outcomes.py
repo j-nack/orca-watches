@@ -17,6 +17,7 @@ from test_chat_wake import IDLE, REAL_INSTALL, watch  # noqa: E402
 
 S = watch.S
 DAY = 86400
+os.environ["WATCH_CLAUDE_JSON"] = os.devnull       # never start this Mac's own connectors from a test
 
 
 class Shaky(base.Fake):
@@ -216,6 +217,37 @@ class HonestOutcomeTests(base.NoWaiterTests):
             code, out = self.command("check-sources")
             self.assertEqual(code, 1)
             self.assertIn("FAIL  ClickUp", out)
+
+    def test_a_default_address_with_no_google_sign_in_is_not_a_failure(self):
+        with patch.object(S, "default_google", return_value="ann@example.com"), \
+                patch.object(S, "read_env_value", return_value=""), patch.object(S, "google_logins", return_value={}), \
+                patch.object(S, "gh_bin", return_value=""), patch.object(S, "mail_accounts", return_value={}):
+            code, out = self.command("check-sources")
+        self.assertNotIn("FAIL  Google", out)
+        self.assertRegex(out, "Not set up: .*Google Sheets, Google Drive")
+
+    def test_a_sheet_deleted_after_its_watch_ended_is_not_a_failure(self):
+        asked = []
+
+        class Login:
+            def __init__(self, *a):
+                pass
+
+            def token(self):
+                return "t"
+
+            def get(self, url):
+                asked.append(url)
+                raise S.SourceError("HTTP 404 from sheets.googleapis.com")
+
+        with patch.object(S, "GoogleLogin", Login), patch.object(S, "default_google", return_value="ann@example.com"), \
+                patch.object(S.Sheets, "login", lambda self: Login()):
+            wid = self.open_watch(source="sheets", target={"spreadsheet": "gone"}, status="picked_up")
+            self.assertIn("the sign-in works", watch.check_sheets())
+            self.assertEqual(asked, [])
+            watch.save(dict(watch.load(wid), status="open"))
+            with self.assertRaises(S.SourceError):          # one still being watched is a real fault
+                watch.check_sheets()
 
     # ---- 2: agents can find the instructions
     def test_install_puts_the_instructions_beside_the_engine(self):
