@@ -1354,3 +1354,17 @@ test('a panel update detects a stale background watcher until the engine is upda
   assert.equal((await w.request('watches.list', { fresh: true })).needsAlertUpdate, false)
   await w.deactivate()
 })
+
+test('a reply after a dated message is not a deadline for the contact', async () => {
+  const row = { ...FIXTURE_ROWS[0], label: 'Acme: lease renewal', waiting_for: 'Any reply in the Acme thread after our December 25, 2026 message to Sam.' }
+  main.useDeps({
+    home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined,
+    readText: async () => null, exists: () => false,
+    run: async argv => ({ code: 0, stdout: argv[2] === 'list' ? JSON.stringify([row]) : '', stderr: '' }),
+  })
+  const old = { title: 'Acme: lease renewal', waiting: 'Reply from Sam by Dec 25, 2026', onFire: [], changed: '' }
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }, { summaries: { a1b2c3d4: { h: 'old-hash', s: old } } }) })
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary?.waiting, 'Reply from Sam')
+  await w.deactivate()
+})

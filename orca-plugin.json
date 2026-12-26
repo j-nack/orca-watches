@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "watches",
   "name": "Watches",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "See everything your agents are waiting on: pinned watches, bots grouped by folder, short summaries, alerts only when you are needed, primary+backup models, and guided card editing.",
   "engines": {
     "orca": ">=1.4.291"

@@ -263,6 +263,22 @@ export function watchTitle(r: Pick<SummaryInput, 'label' | 'waitingFor' | 'repo'
   return clip(title || 'Watch', 60)
 }
 
+/** A message timestamp is not a deadline. Check even cached model text against the original card. */
+export function groundedWaiting(summary: string, card: string, fallback: string): string {
+  const due = /\b(?:by|before|no later than|due(?: on)?)\s+(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,4}[/.-]\d{1,2}(?:[/.-]\d{1,4})?|today|tomorrow|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*day)\b/i
+  const claimed = due.exec(summary)
+  if (!claimed) return summary
+  const stated = due.exec(card)
+  if (stated) {
+    const normalize = (s: string) => s.toLowerCase().replace(/[,.]/g, '').replace(/\b([a-z]{3})[a-z]+(?=\s+\d)/g, '$1')
+    if (normalize(stated[0]) === normalize(claimed[0])) return summary
+    return fallback
+  }
+  const before = summary.slice(0, claimed.index).replace(/[,;\s]+$/, '')
+  const after = summary.slice(claimed.index + claimed[0].length)
+  return before && /^[.!?\s]*$/.test(after) ? before : fallback
+}
+
 /** The first sentence of a long field, decluttered. */
 export function firstSentence(text: string, max: number): string {
   const d = declutter(text)
@@ -366,7 +382,7 @@ export function summaryPrompt(r: SummaryInput, pickup: string, pairs: readonly [
     `- Use exactly these keys, all of them: "title", "waiting", "onFire"${fired ? ', "changed"' : ''}.`,
     '- Lead with the company or organization in the label or card. If absent use the property, project, product or specific issue. Use a person only when no better context exists. Never guess an affiliation.',
     '- Distinguish similar watches with the site, document or decision. For example, "Acme: Riverside lease renewal". Avoid generic titles like "Sam: reply" and "Status update".',
-    '- waiting: add information beyond the title. Name the contact here if known and the concrete question, deliverable or threshold. Preserve alternatives and deadlines. Do not turn any reply into an approval.',
+    '- waiting: add information beyond the title. Name the contact here if known and the concrete question, deliverable or threshold. Preserve alternatives and explicit deadlines. Dates of earlier messages are context only. Never turn "after" into "by". Do not turn any reply into an approval.',
     home ? `- "${home}" is where the watch lives, not who it waits on, and the dashboard already shows it. Leave it out of the title.` : '',
     subject ? '- Use the email subject for topic details only. Prefer the label and card over generic subjects, sender names or signatures.' : '',
     '- onFire: only steps written under "When it fires", in that order. Name the concrete object of each action. Keep an "if" condition when the step has one. One step is fine; never add a step to fill the list. If nothing is written there, use [].',

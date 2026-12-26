@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import {
   applyCardEdits, classifyAndSortModels, isAggregatorName, matchBuiltinForMcp, parseAbbreviationsCsv,
-  watchTitle, display, ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, withoutHome, botHomeOf, parseBotFolders, writeUpBody, waitingText,
+  watchTitle, groundedWaiting, display, ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, withoutHome, botHomeOf, parseBotFolders, writeUpBody, waitingText,
 } from './logic'
 
 test('parseCard and applyCardEdits update edited sections while preserving untouched ones', () => {
@@ -248,4 +248,12 @@ test('summary guidance prioritizes recognizable context for every source and kee
     assert.match(p, /Name the contact here/)
     assert.ok(!p.includes('title is the person'))
   }
+})
+
+test('waiting summaries preserve actual due dates, alternatives and names', () => {
+  assert.equal(groundedWaiting('Quote by Dec 25, 2026', 'Quote by December 25, 2026', 'card'), 'Quote by Dec 25, 2026')
+  assert.equal(groundedWaiting('Quote by Monday', 'Quote by Tuesday', 'card'), 'card')
+  assert.equal(groundedWaiting('Reply by 12/25 or signed lease', 'Reply after 12/25 or signed lease', 'card'), 'card')
+  assert.equal(groundedWaiting('Confirmation by Sam', 'Sam confirms', 'card'), 'Confirmation by Sam')
+  assert.equal(groundedWaiting('Quote by tomorrow', 'After today', 'card'), 'Quote')
 })

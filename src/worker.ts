@@ -13,7 +13,7 @@ import type {
   AlertAndEngineConfig, BackupModelId, Board, DaemonStatus, ModelOption, Outcome, SessionTarget, StatusBarFormat, StatusBarToneMode, SummaryModelId, ToolSubItem, WatchRow, WatchSettingsState, WatchToolItem,
 } from './protocol'
 import {
-  abbreviate, watchTitle, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
+  abbreviate, watchTitle, groundedWaiting, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
   renameGuide, type AgentModelsInput, type RenameExample, cardProblems, counts, firstLine, hashText, ID, matchWorkspace,
   parseAbbreviations, parseSummary, repoOf, revisePrompt, summaryPrompt, SUMMARY_VERSION, toRow, waitingText,
   type Summary, type Workspace,
@@ -515,7 +515,7 @@ async function sourceHash(r: WatchRow, pickupPath: string): Promise<string> {
 
 function shorten(row: WatchRow, s: Summary): Summary {
   const a = (t: string) => abbreviate(t, pairs)
-  return { title: a(watchTitle(row, s)), waiting: a(s.waiting), onFire: s.onFire.map(a), changed: a(s.changed), ...(s.by ? { by: s.by } : {}) }
+  return { title: a(watchTitle(row, s)), waiting: a(groundedWaiting(s.waiting, row.waitingFor, row.waitingText || row.waitingFor)), onFire: s.onFire.map(a), changed: a(s.changed), ...(s.by ? { by: s.by } : {}) }
 }
 
 function allRepos(wss: Workspace[], rows: WatchRow[]): string[] {
