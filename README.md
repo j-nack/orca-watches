@@ -5,7 +5,7 @@ Your agent asked someone a question, and now it has to wait. Watches does the wa
 Mac only. Checking happens on your Mac, so it pauses while the Mac is asleep or off, and catches up afterwards.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.13.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.13.0)
+[![Version](https://img.shields.io/badge/version-0.13.1-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.13.1)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
@@ -14,7 +14,7 @@ Mac only. Checking happens on your Mac, so it pauses while the Mac is asleep or 
   <img src="docs/watches-detail.png" width="32%" alt="One watch: what it waits for, what happens then, and how it tells you" />
   <img src="docs/watches-setup.png" width="32%" alt="The first-run steps: turn on the background watcher, connect something, ask an agent" />
 </p>
-<p align="center"><sub>The list (grouped by bot folder), one watch, and the first-run steps. Watches 0.13.0 with example data.</sub></p>
+<p align="center"><sub>The list (grouped by bot folder), one watch, and the first-run steps. Watches 0.13.1 with example data.</sub></p>
 
 ## What you need
 
@@ -28,7 +28,7 @@ Mac only. Checking happens on your Mac, so it pauses while the Mac is asleep or 
 ## Install
 
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
-2. Paste `https://github.com/j-nack/orca-watches#v0.13.0`.
+2. Paste `https://github.com/j-nack/orca-watches#v0.13.1`.
 3. Review the access it asks for, and approve it. [What it reads and why](#privacy-and-security).
 
 To update later, open **Settings → Plugins → Watches → Update** in Orca, or run `orca plugin update j-nack.watches`. If the panel then says "Watches was updated", click **Update watcher**.

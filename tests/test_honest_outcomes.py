@@ -245,6 +245,13 @@ class HonestOutcomeTests(base.NoWaiterTests):
         w = dict(self.record, status="picked_up", pickup_ok=True, orca_wake_failed="the chat is busy")
         self.assertEqual((watch.outcome(w), watch.dashboard_row(w)["wake_failed"]), ("written", "the chat is busy"))
 
+    def test_every_source_can_be_started_without_naming_an_interval(self):
+        for table in (watch.DEFAULT_EVERY, watch.TARGET_KEYS, watch.REQUIRED, watch.SOURCE_NAMES):
+            self.assertEqual(set(S.SOURCES) - {"fake"} - set(table), set())
+        with patch.object(S.GitHub, "snapshot", return_value={"comments": []}), self.chat_env():
+            code, _ = self.command("start", "--source", "github", "--repo", "acme/app", "--issue", "7", "--label", "x")
+        self.assertEqual((code, watch.all_watches()[0]["every"]), (0, 300))
+
     def test_a_default_address_with_no_google_sign_in_is_not_a_failure(self):
         with patch.object(S, "default_google", return_value="ann@example.com"), \
                 patch.object(S, "read_env_value", return_value=""), patch.object(S, "google_logins", return_value={}), \

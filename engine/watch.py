@@ -99,7 +99,7 @@ NO_TOOLS_MARK = "NO_TOOLS_LOADED"
 PICKUP_FALLBACK_LINE = "Could not read your tools this time; this write-up uses only the change itself."
 PICKUP_NOT_SET_UP_LINE = ("This write-up uses only the change itself; reading your tools from a closed session "
                           "is not set up yet.")
-DEFAULT_EVERY = {"gmail": 300, "clickup": 300, "sheets": 300, "drive": 300, "cubby": 600, "quo": 300, "slack": 300, "gchat": 300,
+DEFAULT_EVERY = {"gmail": 300, "clickup": 300, "github": 300, "sheets": 300, "drive": 300, "cubby": 600, "quo": 300, "slack": 300, "gchat": 300,
                  "command": 900, "mcp": 300, "api": 300}
 
 
