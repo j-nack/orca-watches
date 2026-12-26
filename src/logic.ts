@@ -169,7 +169,7 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
     lastChecked: num(listed.last_checked) ?? num(rec?.last_check),
     fired: num(listed.fired),
     closed: num(rec?.closed),
-    nudgeDue: num(rec?.nudge_due),
+    nudgeDue: nextNudge(rec),
     cwd: str(listed.cwd),
     lastError: str(listed.last_error),
     fails: typeof listed.fails === 'number' ? listed.fails : 0,
@@ -188,20 +188,37 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
     alertOwn: listed.alert_own === true,
     silent: listed.silent === true,
     needs: str(listed.needs),
+    outcome: str(listed.outcome),
+    reportAt: num(listed.report_at),
+    done: false,
+    lastOk: num(listed.last_ok),
+    wakeFailed: str(listed.wake_failed),
+    waiter: listed.waiter_alive === true,
   }
+}
+
+/** The first follow-up not made yet. The watcher keeps them as a list, numbered from 1; old records hold one time. */
+function nextNudge(rec: Record<string, unknown> | null): number | null {
+  if (!Array.isArray(rec?.nudge_due)) return num(rec?.nudge_due)
+  const done = Array.isArray(rec.nudges_done) ? rec.nudges_done : []
+  return num(rec.nudge_due.find((_, i) => !done.includes(i + 1)))
 }
 
 // ------------------------------------------------------------------------------- short text
 
 /** "Acme Supply=Acme" lines -> pairs, longest first. */
 export function parseAbbreviations(text: string): [string, string][] {
-  return text.split(/\n|,/).map(l => l.split('=').map(s => s.trim())).filter(p => p.length === 2 && p[0] && p[1])
+  return text.split('\n').map(l => l.split('=').map(s => s.trim())).filter(p => p.length === 2 && p[0] && p[1])
     .map(p => [p[0], p[1]] as [string, string]).sort((a, b) => b[0].length - a[0].length)
 }
 
 export function abbreviate(text: string, pairs: readonly [string, string][]): string {
   let out = text
-  for (const [long, short] of pairs) out = out.split(long).join(short)
+  // Whole words only, in any case: "port" must not touch "Support".
+  for (const [long, short] of pairs) {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${long.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu')
+    out = out.replace(re, () => short)
+  }
   return out
 }
 

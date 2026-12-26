@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import {
-  applyCardEdits, classifyAndSortModels, isAggregatorName, matchBuiltinForMcp, parseAbbreviationsCsv,
+  abbreviate, parseAbbreviations, applyCardEdits, classifyAndSortModels, isAggregatorName, matchBuiltinForMcp, parseAbbreviationsCsv,
   watchTitle, groundedWaiting, display, ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, withoutHome, botHomeOf, parseBotFolders, writeUpBody, waitingText,
 } from './logic'
 
@@ -256,4 +256,19 @@ test('waiting summaries preserve actual due dates, alternatives and names', () =
   assert.equal(groundedWaiting('Reply by 12/25 or signed lease', 'Reply after 12/25 or signed lease', 'card'), 'card')
   assert.equal(groundedWaiting('Confirmation by Sam', 'Sam confirms', 'card'), 'Confirmation by Sam')
   assert.equal(groundedWaiting('Quote by tomorrow', 'After today', 'card'), 'Quote')
+})
+
+test('abbreviations: a comma belongs to the name, and only whole words change', () => {
+  const pairs = parseAbbreviations('Acme, Inc=Acme\nport=pt\ninsurance=ins')
+  assert.equal(abbreviate('Income report from Acme, Inc', pairs), 'Income report from Acme')
+  assert.equal(abbreviate('Support port', pairs), 'Support pt')
+  assert.equal(abbreviate('Insurance form', pairs), 'ins form')
+})
+
+test('the next follow-up is read from the list the watcher keeps', () => {
+  const base = { id: 'a1b2c3d4', label: 'x', status: 'open' }
+  assert.equal(toRow(base, { nudge_due: [100, 200, 300], nudges_done: [1] })!.nudgeDue, 200)
+  assert.equal(toRow(base, { nudge_due: [100], nudges_done: [1] })!.nudgeDue, null)
+  assert.equal(toRow(base, { nudge_due: 100 })!.nudgeDue, 100)
+  assert.equal(toRow(base, null)!.nudgeDue, null)
 })

@@ -3,6 +3,9 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
 import { FIXTURE_ROWS, WORKSPACES } from './fixtures'
 
+/** An installed watcher: without it the list is empty. */
+const ENGINE = '/home/test/.claude/watch/bin/watch.py'
+
 function fakeMachine(files: Record<string, string> = {}) {
   const runs: string[][] = []
   const runInputs: Array<{ argv: string[]; input?: string }> = []
@@ -24,7 +27,7 @@ function fakeMachine(files: Record<string, string> = {}) {
     append: async (p, t) => { written[p] = (written[p] ?? '') + t },
     watchDir: () => () => undefined,
     listDir: () => [],
-    exists: () => false, // no claude on the fake machine: summaries are skipped
+    exists: p => p === ENGINE, // no claude on the fake machine: summaries are skipped
   })
   return { runs, runInputs, written }
 }
@@ -281,7 +284,7 @@ test('a failed read keeps the last good list', async () => {
   fakeMachine()
   const w = await mountWorker(main, { host: host() })
   await w.request('watches.list', { fresh: true })
-  main.useDeps({ home: '/home/test', run: async () => ({ code: 1, stdout: '', stderr: 'boom' }), readText: async () => null, watchDir: () => () => undefined })
+  main.useDeps({ home: '/home/test', exists: p => p === ENGINE, run: async () => ({ code: 1, stdout: '', stderr: 'boom' }), readText: async () => null, watchDir: () => () => undefined })
   const b = await w.request('watches.list', { fresh: true })
   assert.equal(b.rows.length, FIXTURE_ROWS.length)
   assert.match(b.error, /last good list/)
@@ -301,7 +304,7 @@ test('summaries: written by the summary command, kept in storage, abbreviated, a
   const runs: string[][] = []
   main.useDeps({
     home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
-    exists: p => p === '/home/test/.local/bin/claude',
+    exists: p => p === ENGINE || p === '/home/test/.local/bin/claude',
     run: async argv => {
       runs.push(argv)
       if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
@@ -351,7 +354,7 @@ test('summary failover: falls back to backup model when primary fails', async ()
   const runs: string[][] = []
   main.useDeps({
     home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
-    exists: p => p === '/home/test/.local/bin/claude' || p === '/home/test/.local/bin/codex',
+    exists: p => p === ENGINE || p === '/home/test/.local/bin/claude' || p === '/home/test/.local/bin/codex',
     run: async argv => {
       runs.push(argv)
       if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
@@ -386,8 +389,8 @@ test('settings: discovers Orca MCP servers, expands Composio inboxes, saves allo
     tmp: '/tmp/test',
     listDir: () => [],
     watchDir: () => () => undefined,
-    exists: p => p === '/home/test/.local/bin/claude' || p === '/home/test/.local/bin/gemini',
-    readText: async p => (p.endsWith('config.json') ? JSON.stringify({ own_emails: ['me@example.com'] }) : written[p] ?? null),
+    exists: p => p === ENGINE || p === '/home/test/.local/bin/claude' || p === '/home/test/.local/bin/gemini',
+    readText: async p => (p.endsWith('config.json') ? JSON.stringify({ own_emails: ['me@example.com'] }) : p.endsWith('/.claude.json') ? JSON.stringify({ mcpServers: { 'local-sqlite': { command: 'x' } } }) : written[p] ?? null),
     writeText: async (p, t) => { written[p] = t },
     remove: async () => undefined,
     append: async () => undefined,
@@ -767,13 +770,13 @@ function toolHost(written: Record<string, string>, opts: { saved?: string[]; goo
 
 const gmailConn = (email: string) => ({ id: `gmail:${email}`, toolkit: 'gmail', name: 'Gmail', account: email, display: email })
 
-test('settings: set-up tools come before ones that need setup', async () => {
+test('settings: between email and scripts, set-up tools come before ones that need setup', async () => {
   toolHost({}, { saved: ['QUO_API_KEY'] })
   const w = await mountWorker(main, { host: host() })
   const st = await w.request('watches.getSettings', { refreshTools: true })
-  const builtin = st.tools.filter(t => t.kind === 'builtin').map(t => t.status === 'needs-setup')
+  const builtin = st.tools.filter(t => t.kind === 'builtin' && t.id !== 'gmail' && t.id !== 'command').map(t => t.status === 'needs-setup')
   assert.deepEqual(builtin, [...builtin].sort((a, b) => Number(a) - Number(b)))
-  assert.equal(st.tools[0].status, 'ready')
+  assert.equal(builtin[0], false)
 })
 
 test('settings: an existing GitHub CLI login makes GitHub a ready built-in source', async () => {
@@ -896,7 +899,7 @@ test('custom connector: a key-only save cannot take over or strip a connector th
   assert.equal((await save({})).ok, true)
   assert.equal((await save({ toolName: 'Service B', url: '', secret: 'bbb' })).ok, false)
   assert.equal((await save({ url: '', keyName: 'OTHER_API_KEY', secret: 'bbb' })).ok, false)
-  assert.equal((await save({ toolName: 'Health', url: '', keyName: 'HEALTHCHECKS_IO_API_KEY' })).ok, false)
+  assert.equal((await save({ toolName: 'Health', keyName: 'HEALTHCHECKS_IO_API_KEY' })).ok, false)
   // saving again without retyping the key keeps it
   assert.equal((await save({ url: 'https://a.example/v2', secret: '' })).ok, true)
   const api = JSON.parse(written['/home/test/.claude/watch/config.json']).custom_apis['service-a']
@@ -956,7 +959,7 @@ test('settings: an inbox that cannot sign in is not kept', async () => {
   const w = await mountWorker(main, { host: host() })
   const r = await w.request('watches.addMailbox', { address: 'me@fastmail.com', via: 'imap', host: '', secret: 'wrong' })
   assert.equal(r.ok, false)
-  assert.match(r.message, /refused the sign-in/)
+  assert.match(r.message, /did not accept that password.*Nothing was saved/)
   assert.equal(written[`${HOME_DIR}/config.json`], undefined)
 })
 
@@ -1048,7 +1051,7 @@ function summaryMachine(bins: string[], responder: { current: SumRun }) {
   const runs: string[][] = []
   main.useDeps({
     home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
-    exists: p => bins.some(b => p === '/home/test/.local/bin/' + b),
+    exists: p => p === ENGINE || bins.some(b => p === '/home/test/.local/bin/' + b),
     run: async argv => {
       runs.push(argv)
       if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
@@ -1159,7 +1162,7 @@ function modelsMachine(opts: { bins: string[]; files?: Record<string, string>; l
   main.useDeps({
     home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined,
     readText: async p => files[p] ?? null,
-    exists: p => opts.bins.some(b => p === '/home/test/.local/bin/' + b) || p in files,
+    exists: p => p === ENGINE || opts.bins.some(b => p === '/home/test/.local/bin/' + b) || p in files,
     run: async (argv, _ms, o) => {
       runs.push(argv)
       runs.inputs!.push(o?.input)
@@ -1244,7 +1247,7 @@ test('summaries: the Gemini CLI is told it may read its saved key in the summary
   const seen: Array<Record<string, string | undefined> | undefined> = []
   main.useDeps({
     home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
-    exists: p => p === '/home/test/.local/bin/gemini',
+    exists: p => p === ENGINE || p === '/home/test/.local/bin/gemini',
     run: async (argv, _ms, opts) => {
       if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, 1)), stderr: '' }
       if (argv[0].endsWith('/gemini')) {
@@ -1279,7 +1282,7 @@ function routerMachine(opts: { before?: string; busyAfter?: boolean; fail?: bool
   let state = opts.before
   main.useDeps({
     home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined, readText: async () => null,
-    exists: () => false,
+    exists: p => p === ENGINE,
     run: async (argv, _ms, o) => {
       if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS.slice(0, opts.rows ?? 1)), stderr: '' }
       if (argv[0] !== '/usr/bin/curl') return { code: 0, stdout: '', stderr: '' }
@@ -1376,7 +1379,7 @@ test('bots: a watch started in a bot home carries its bot and sidebar folder; wi
       readText: async p => (p === `${home}/bot.json` ? JSON.stringify({ id: 'bot-1' }) : null),
       writeText: async () => undefined, remove: async () => undefined, append: async () => undefined,
       watchDir: () => () => undefined, listDir: () => [],
-      exists: p => saved && p.endsWith('/profiles/local-default/profile-state.db'),
+      exists: p => p === ENGINE || (saved && p.endsWith('/profiles/local-default/profile-state.db')),
     })
     const w = await mountWorker(main, { host: host() })
     const b = await w.request('watches.list', { fresh: true })
@@ -1422,7 +1425,7 @@ test('a reply after a dated message is not a deadline for the contact', async ()
   const row = { ...FIXTURE_ROWS[0], label: 'Acme: lease renewal', waiting_for: 'Any reply in the Acme thread after our December 25, 2026 message to Sam.' }
   main.useDeps({
     home: '/home/test', tmp: '/tmp/test', listDir: () => [], watchDir: () => () => undefined,
-    readText: async () => null, exists: () => false,
+    readText: async () => null, exists: p => p === ENGINE,
     run: async argv => ({ code: 0, stdout: argv[2] === 'list' ? JSON.stringify([row]) : '', stderr: '' }),
   })
   const old = { title: 'Acme: lease renewal', waiting: 'Reply from Sam by Dec 25, 2026', onFire: [], changed: '' }

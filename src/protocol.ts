@@ -53,8 +53,11 @@ export type StatusBarToneMode = 'neutral-alerts' | 'neutral' | 'full'
 export type StatusBarFormat = 'full' | 'compact' | 'count' | 'hidden'
 
 export interface DaemonStatus {
+  /** The engine is in the watch folder. It stays there after an uninstall. */
   installed: boolean
   running: boolean
+  /** macOS still has the background job, running or not: there is something to uninstall. */
+  job: boolean
   homeDir: string
   summary: string
 }
@@ -98,6 +101,8 @@ export interface WatchSettingsState {
   daemon: DaemonStatus
   engineConfig: AlertAndEngineConfig
   lastScanError: string
+  /** The path of config.json when it cannot be read, so nothing can be saved; '' when it is fine. */
+  damagedConfig: string
 }
 
 /** One watch as the panel sees it. Never carries the watch's baseline (it can hold message text). */
@@ -152,6 +157,18 @@ export interface WatchRow {
   silent: boolean
   /** What the woken session said the person must do; '' when nothing. */
   needs: string
+  /** What became of the watch, in the engine's word; '' while it waits, or from an older engine. */
+  outcome: string
+  /** When the chat reported, so "Done" covers that request and not a later one. */
+  reportAt: number | null
+  /** The person pressed Done on this request. */
+  done: boolean
+  /** The last check that could read the source. */
+  lastOk: number | null
+  /** Why the chat could not be woken; '' when it was, or nobody tried. */
+  wakeFailed: string
+  /** A live agent session is checking this watch itself, whatever the background watcher does. */
+  waiter: boolean
 }
 
 /** A folder of bots in Orca's sidebar. */
@@ -160,8 +177,24 @@ export interface BotFolder {
   name: string
 }
 
+/** The background watcher: never installed, installed but not running, or running. */
+export interface WatcherState {
+  state: 'none' | 'off' | 'on'
+  /** It runs an older copy than this version of the plugin carries. */
+  outdated: boolean
+}
+
 export interface Board {
   needsAlertUpdate?: boolean
+  watcher: WatcherState
+  /** This Mac has no Apple command line tools, so Python cannot run. Only looked at before the first install. */
+  needsTools: boolean
+  /** What agents may watch, named for the set-up steps: an inbox or a source; '' when nothing is ticked. */
+  connected: string
+  /** Where the instructions for agents are once the watcher is installed. */
+  guide: string
+  /** The person switched summaries off, so none is on its way. */
+  summariesOff: boolean
   rows: WatchRow[]
   /** Every repo that has or had a watch, for the filter. */
   repos: string[]
@@ -222,6 +255,10 @@ declare module 'orca' {
       }>
       output: Outcome
     }
+    /** The person dealt with what a chat asked for; a later request shows again. */
+    'watches.markDone': { input: { id: string }; output: Outcome }
+    /** Open Apple's own installer for the command line tools. */
+    'watches.getAppleTools': { input: Record<string, never>; output: Outcome }
     'watches.markSeen': { input: Record<string, never>; output: Outcome }
     'watches.saveTools': {
       input: { enabledTools: string[]; enabledSubItems: Record<string, string[]> }

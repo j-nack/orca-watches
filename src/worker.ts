@@ -10,10 +10,10 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type {
-  AlertAndEngineConfig, BackupModelId, Board, DaemonStatus, ModelOption, Outcome, SessionTarget, StatusBarFormat, StatusBarToneMode, SummaryModelId, ToolSubItem, WatchRow, WatchSettingsState, WatchToolItem,
+  AlertAndEngineConfig, BackupModelId, Board, DaemonStatus, ModelOption, Outcome, SessionTarget, StatusBarFormat, StatusBarToneMode, SummaryModelId, ToolSubItem, WatcherState, WatchRow, WatchSettingsState, WatchToolItem,
 } from './protocol'
 import {
-  abbreviate, watchTitle, groundedWaiting, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
+  abbreviate, watchTitle, groundedWaiting, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, sourceName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
   renameGuide, type AgentModelsInput, type RenameExample, cardProblems, counts, firstLine, hashText, ID, matchWorkspace,
   parseAbbreviations, parseSummary, repoOf, revisePrompt, summaryPrompt, SUMMARY_VERSION, toRow, waitingText,
   type Summary, type Workspace,
@@ -74,6 +74,21 @@ let deps: Deps = realDeps
 /** Tests swap the machine out so nothing real is read or changed. */
 export function useDeps(d: Partial<Deps>): void {
   deps = { ...realDeps, ...d }
+  toolsFound = false
+  watcherSeen = null
+}
+
+// /usr/bin/python3 is only a placeholder until Apple's command line tools are there, and running it makes macOS offer to
+// install them. xcode-select -p just reports, so it is asked before Python is ever started.
+const NEEDS_TOOLS = 'Your Mac needs a free Apple add-on first: the Command Line Tools, which include Python.'
+let toolsFound = false
+async function hasTools(): Promise<boolean> {
+  toolsFound ||= (await deps.run(['/usr/bin/xcode-select', '-p'], 5_000).catch(() => ({ code: -1 }))).code === 0
+  return toolsFound
+}
+async function python(args: string[], timeoutMs: number, opts?: RunOptions): Promise<{ code: number; stdout: string; stderr: string }> {
+  if (!(await hasTools())) return { code: -1, stdout: '', stderr: NEEDS_TOOLS }
+  return deps.run(['/usr/bin/python3', ...args], timeoutMs, opts)
 }
 
 const REFRESH_MS = 60_000
@@ -108,7 +123,11 @@ function inside(path: string): boolean {
   return real.startsWith(root) && !real.includes('/../')
 }
 
-let last: Board = { rows: [], repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '' }
+const emptyBoard = (): Board => ({
+  rows: [], repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '',
+  watcher: { state: 'on', outdated: false }, needsTools: false, connected: '', guide: '', summariesOff: false,
+})
+let last: Board = emptyBoard()
 let lastJson = ''
 let cards = new Map<string, { card: string; pickup: string }>()
 let iconOverrides: Record<string, string> = {}
@@ -143,11 +162,57 @@ async function workspaces(orca: OrcaWorkerApi): Promise<Workspace[]> {
 async function listed(orca: OrcaWorkerApi): Promise<Record<string, unknown>[]> {
   const fixture = await orca.storage.get(FIXTURE)
   if (Array.isArray(fixture)) return fixture as Record<string, unknown>[]
-  const r = await deps.run(['/usr/bin/python3', script(), 'list', '--json'], RUN_MS)
+  if (!deps.exists(script())) return [] // nothing is installed yet, so there is nothing to read
+  const r = await python([script(), 'list', '--json'], RUN_MS)
   if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || `the list stopped with code ${r.code}`)
   const data: unknown = JSON.parse(r.stdout)
   if (!Array.isArray(data)) throw new Error('the watch list was not a list')
   return data.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+}
+
+/** The background job's name in launchd (macOS Login Items), and the names it had before 0.13. */
+const JOB_LABEL = 'com.j-nack.orca-watches'
+const OLD_JOB_LABELS = ['com.orca.watches', 'com.vaulta.watch']
+
+async function jobState(): Promise<{ running: boolean; old: boolean; job: boolean }> {
+  const loaded = async (label: string) =>
+    (await deps.run(['/bin/launchctl', 'list', label], 5_000).catch(() => ({ code: -1 }))).code === 0
+  if (await loaded(JOB_LABEL)) return { running: true, old: false, job: true }
+  const old = (await Promise.all(OLD_JOB_LABELS.map(loaded))).includes(true)
+  return { running: old, old, job: old || deps.exists(join(deps.home, 'Library', 'LaunchAgents', `${JOB_LABEL}.plist`)) }
+}
+
+// What Install copies (see STABLE_FILES in engine/watch.py). pickup_tools.json is left out: a person may have edited it.
+const ENGINE_FILES = ['watch.py', 'sources.py', 'mailboxes.py', 'mcp_source.py', 'setup_keys.py', 'imessage.applescript', 'INSTRUCTIONS.md']
+/** Updating the plugin does not update the copy the background job runs, so the two are compared. */
+async function engineOutdated(): Promise<boolean> {
+  const from = dirname(bundledScript())
+  const to = dirname(script())
+  if (from === to) return false
+  const same = await Promise.all(ENGINE_FILES.map(async f => {
+    const ours = await deps.readText(f === 'INSTRUCTIONS.md' ? join(from, '..', f) : join(from, f))
+    return ours === null || ours === await deps.readText(join(to, f))
+  }))
+  return same.includes(false)
+}
+
+const WATCHER_MS = 30_000
+let watcherSeen: { at: number; value: WatcherState } | null = null
+async function watcherState(fresh: boolean): Promise<WatcherState> {
+  if (!deps.exists(script())) return { state: 'none', outdated: false }
+  if (!fresh && watcherSeen && Date.now() - watcherSeen.at < WATCHER_MS) return watcherSeen.value
+  const [job, stale] = await Promise.all([jobState(), engineOutdated()])
+  const value: WatcherState = { state: job.running ? 'on' : 'off', outdated: job.running && (job.old || stale) }
+  watcherSeen = { at: Date.now(), value }
+  return value
+}
+
+/** One thing agents may watch, by name, for the set-up steps. */
+function connectedName(): string {
+  const inbox = Object.values(toolConfig.enabledSubItems).flat().find(x => x.startsWith('inbox:'))
+  if (inbox && toolConfig.enabledTools.includes('gmail')) return inbox.slice('inbox:'.length)
+  const id = toolConfig.enabledTools[0] ?? ''
+  return customApiTools.find(t => t.id === id)?.name ?? (id.startsWith('mcp:') ? id.slice(4) : id && sourceName(id))
 }
 
 // Orca has no plugin call for the person's bot folders, so this reads that one field, and nothing else, from the
@@ -185,7 +250,11 @@ async function botId(home: string): Promise<string> {
 async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
   try {
     // The watcher lives outside the plugin and may still send routine texts after an upgrade.
-    const [items, wss, engine] = await Promise.all([listed(orca), workspaces(orca), deps.readText(script())])
+    const practice = Array.isArray(await orca.storage.get(FIXTURE))
+    const [items, wss, engine, watcher, ps] = await Promise.all([
+      listed(orca), workspaces(orca), deps.readText(script()),
+      practice ? { state: 'on' as const, outdated: false } : watcherState(fresh), panelSettings(orca),
+    ])
     const next = new Map<string, { card: string; pickup: string }>()
     const rows: WatchRow[] = []
     for (const item of items) {
@@ -211,6 +280,7 @@ async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
       row.summary = s?.s ? shorten(row, s.s) : null
       if (!s?.s && s?.err) row.summaryError = s.err
       row.name = names[row.id] ?? ''
+      row.done = !!row.needs && doneReports[row.id] === (row.reportAt ?? 0)
       rows.push(row)
     }
     cards = next
@@ -225,18 +295,24 @@ async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
       enabledTools: [...toolConfig.enabledTools],
       readAt: Date.now(),
       error: '',
+      watcher,
+      needsTools: watcher.state === 'none' && !(await hasTools()),
+      connected: connectedName(),
+      guide: join(dirname(script()), 'INSTRUCTIONS.md'),
+      summariesOff: ps.summarizer === 'off',
     }
   } catch (err) {
     orca.log?.(`could not read the watches: ${String(err instanceof Error ? err.message : err).slice(0, 300)}`)
     // Keep the last good rows: a slow or half-written read never blanks the panel.
-    return { ...last, error: 'Could not read the watches just now. Showing the last good list.' }
+    return { ...last, error: last.readAt ? 'Could not read the watches just now. Showing the last good list.' : 'Could not read your watches.' }
   }
 }
 
 async function statusBar(orca: OrcaWorkerApi, b: Board): Promise<void> {
   const hidden = await hiddenIds(orca)
   const c = counts(b.rows, hidden)
-  const broken = b.rows.some(r => r.status === 'open' && r.fails >= 6)
+  const broken = b.rows.filter(r => r.status === 'open' && r.fails >= 6 && !hidden.includes(r.id)).length
+  const needing = b.rows.filter(r => r.needs && !r.done && !hidden.includes(r.id)).length
   const cutoff = Math.max(Date.now() - 86_400_000, seenChangedAt)
   const recent = b.rows.filter(r => r.bucket === 'changed' && (r.fired ?? 0) * 1000 > cutoff && !hidden.includes(r.id)).length
   const ps = await panelSettings(orca)
@@ -250,11 +326,16 @@ async function statusBar(orca: OrcaWorkerApi, b: Board): Promise<void> {
   } else if (recent) {
     text = `${text} · ${recent} new`
   }
+  // What the person must do comes first, and takes the place of the count of plain news.
+  const you = `${needing} need${needing === 1 ? 's' : ''} you`
+  if (needing && format === 'full') text = `${you} · ${c.waiting} waiting`
+  else if (needing && format === 'compact') text = `${you} · ${c.waiting}`
 
   // Watches stays monochrome like Orca's own chrome; counts and tooltip carry the state.
   const tone = 'neutral' as const
 
-  const tooltip = [`${c.waiting} waiting`, recent ? `${recent} unread change${recent === 1 ? '' : 's'}` : '', broken ? 'one cannot read its tool' : '']
+  const tooltip = [needing ? you : '', `${c.waiting} waiting`, recent ? `${recent} unread change${recent === 1 ? '' : 's'}` : '', broken ? `${broken} can’t be checked` : '',
+    c.waiting && b.watcher.state !== 'on' ? 'the background watcher is off' : '']
     .filter(Boolean).join(' · ')
   try {
     await orca.host.call('statusBar.update', {
@@ -279,7 +360,7 @@ async function refresh(orca: OrcaWorkerApi, force = false, fresh = false): Promi
   const b = await build(orca, fresh)
   if (gen !== generation) return last
   if (!b.error) last = b
-  const json = JSON.stringify({ rows: b.rows, botFolders: b.botFolders, error: b.error, needsAlertUpdate: b.needsAlertUpdate })
+  const json = JSON.stringify({ ...b, readAt: 0 })
   if (force || json !== lastJson) {
     lastJson = json
     orca.panels.post('watches.changed', b)
@@ -300,6 +381,8 @@ let summarizing = false
 let generation = 0
 let names: Record<string, string> = {}
 let renames: (RenameExample & { at: string; id: string })[] = []
+/** Watch id -> the time of the report the person marked done. */
+let doneReports: Record<string, number> = {}
 /** Summaries and abbreviations are loaded before anything is hashed or shown. */
 let ready: Promise<void> = Promise.resolve()
 const RETRY_MS = 60 * 60 * 1000
@@ -373,7 +456,7 @@ async function setting(orca: OrcaWorkerApi, key: string): Promise<unknown> {
 // Orca keeps a plugin's choices in its own folder. A copy goes to the watch folder, so a
 // reinstall (or a copy installed from another place) starts where the last one left off.
 
-const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden', 'listDisplay', 'groupBy', 'sort', 'pinned'] as const
+const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'doneReports', 'iconOverrides', 'hidden', 'listDisplay', 'groupBy', 'sort', 'pinned'] as const
 const SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat'] as const
 const SETTING_DEFAULTS: Record<string, string> = {
   summarizer: 'haiku',
@@ -452,6 +535,8 @@ async function loadSummaryState(orca: OrcaWorkerApi): Promise<void> {
   sums = v && typeof v === 'object' && !Array.isArray(v) ? (v as unknown as Stored) : {}
   const n = await safe(() => orca.storage.get('names'), null, orca)
   names = n && typeof n === 'object' && !Array.isArray(n) ? (n as Record<string, string>) : {}
+  const dn = await safe(() => orca.storage.get('doneReports'), null, orca)
+  doneReports = dn && typeof dn === 'object' && !Array.isArray(dn) ? (dn as Record<string, number>) : {}
   const l = await safe(() => orca.storage.get('renameLog'), null, orca)
   renames = Array.isArray(l) ? (l as unknown as typeof renames) : []
   const ic = await safe(() => orca.storage.get('iconOverrides'), null, orca)
@@ -510,7 +595,7 @@ async function sourceHash(r: WatchRow, pickupPath: string): Promise<string> {
   const fired = r.bucket === 'changed'
   const pickup = fired ? writeUpBody(await pickupText(pickupPath)).slice(0, 2500) : ''
   const changes = fired ? (await recordedChanges(r.id)).join('\n') : ''
-  return hashText([SUMMARY_VERSION, fired ? 'fired' : '', r.label, r.waitingFor, r.onFire, pickup, changes, JSON.stringify(pairs), await ownerName(), await recordedSubject(r.id)].join('\u0001'))
+  return hashText([SUMMARY_VERSION, fired ? 'fired' : '', r.label, r.waitingFor, r.onFire, pickup, changes, '[]', await ownerName(), await recordedSubject(r.id)].join('\u0001'))
 }
 
 function shorten(row: WatchRow, s: Summary): Summary {
@@ -670,7 +755,7 @@ async function giveBackLocal(orca: OrcaWorkerApi): Promise<void> {
 
 async function summarizeOne(orca: OrcaWorkerApi, r: WatchRow, h: string, pickupPath: string, gen: number): Promise<boolean> {
   const fired = r.bucket === 'changed'
-  const prompt = summaryPrompt({ ...r, subject: await recordedSubject(r.id) }, fired ? await pickupText(pickupPath) : '', pairs, renameGuide(renames), fired ? await recordedChanges(r.id) : [], await ownerName())
+  const prompt = summaryPrompt({ ...r, subject: await recordedSubject(r.id) }, fired ? await pickupText(pickupPath) : '', [], renameGuide(renames), fired ? await recordedChanges(r.id) : [], await ownerName())
   const chain = await summarizerChain(orca, prompt)
   if (!chain.length || gen !== generation) return false
   const room = join(deps.tmp, 'orca-watches-summary')
@@ -777,7 +862,7 @@ async function stop(id: string): Promise<Outcome> {
   const r = row(id)
   if (!r || !ID.test(id)) return { ok: false, message: 'That watch is no longer in the list.' }
   if (r.status !== 'open') return { ok: false, message: 'Only a watch that is still waiting can be stopped.' }
-  const out = await deps.run(['/usr/bin/python3', script(), 'stop', id], RUN_MS)
+  const out = await python([script(), 'stop', id], RUN_MS)
   return out.code === 0
     ? { ok: true, message: 'Stopped. It no longer checks for changes.' }
     : { ok: false, message: `Could not stop it: ${firstLine(out.stderr || out.stdout)}` }
@@ -788,7 +873,7 @@ async function setAlert(id: string, level: unknown): Promise<Outcome> {
   const r = row(id)
   if (!r || !ID.test(id)) return { ok: false, message: 'That watch is no longer in the list.' }
   if (level !== 'default' && !alertLevel(level)) return { ok: false, message: 'That is not an alert level.' }
-  const out = await deps.run(['/usr/bin/python3', script(), 'alert', id, String(level)], RUN_MS)
+  const out = await python([script(), 'alert', id, String(level)], RUN_MS)
   if (out.code === 0) return { ok: true, message: 'Saved.' }
   return { ok: false, message: /invalid choice/.test(out.stderr)
     ? 'The background watcher is an older version. Install it again from Settings.'
@@ -883,7 +968,7 @@ async function saveCard(id: string, text: string): Promise<Outcome & { problems:
   const tmp = join(deps.tmp, `watch-card-${id}-${Date.now()}.md`)
   try {
     await deps.writeText(tmp, text.endsWith('\n') ? text : text + '\n')
-    const out = await deps.run(['/usr/bin/python3', script(), 'edit-card', id, '--file', tmp], RUN_MS)
+    const out = await python([script(), 'edit-card', id, '--file', tmp], RUN_MS)
     const problems = cardProblems(out.stdout + '\n' + out.stderr)
     if (out.code !== 0) return { ok: false, message: `Not saved: ${firstLine(out.stderr || out.stdout)}`, problems }
     return { ok: true, message: problems.length ? 'Saved, with problems to fix:' : 'Saved. The old card is kept beside it.', problems }
@@ -1006,6 +1091,7 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
   {
     id: 'slack',
     name: 'Slack',
+    keyName: 'WATCH_SLACK_READ_TOKEN',
     description: 'Watches private Slack channels and threads for teammate replies (ignoring your own and bot messages by default).',
     setupHint: 'Uses a Slack bot or user read token saved in macOS Keychain. Invite the bot to any private channel you want to watch.',
   },
@@ -1073,6 +1159,12 @@ async function readWatchConfig(): Promise<Record<string, unknown> | null> {
 
 const STATUS_RANK: Record<WatchToolItem['status'], number> = { ready: 0, 'local-mcp': 0, 'online-only': 1, 'needs-setup': 2 }
 
+/** Local MCP servers the background watcher can start: the ones Claude Code has on this Mac (see engine/mcp_source.py). */
+async function claudeServers(): Promise<Set<string>> {
+  const cfg = await readJson(join(deps.home, '.claude.json')) as { mcpServers?: object; projects?: Record<string, { mcpServers?: object } | null> } | null
+  return new Set([cfg?.mcpServers, ...Object.values(cfg?.projects ?? {}).map(p => p?.mcpServers)].flatMap(s => Object.keys(s ?? {})))
+}
+
 const hostOf = (url: string): string => {
   try { return new URL(url).host } catch { return url }
 }
@@ -1081,9 +1173,9 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   let lastScanError = ''
   const ghPromise = detectGitHubCli()
   const [setupRes, connRes, inboxesRes, mcpRes, gh] = await Promise.all([
-    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
-    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'connections', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
-    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'inboxes'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    python([setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    python([setupScript(), 'setup', 'connections', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    python([setupScript(), 'setup', 'inboxes'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
     deps.run([ORCA_CLI[0], 'mcp', 'list', '--json'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
     ghPromise,
   ])
@@ -1165,13 +1257,14 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   }
 
   const tools: WatchToolItem[] = []
+  const startable = extraMcps.some(s => s.transport === 'command') ? await claudeServers() : new Set<string>()
 
   for (const bt of builtins) {
     const orcaMatch = matchedOrcaByBuiltin.get(bt.id)
     let ready = true
     let note = 'Ready'
     if (bt.keyName) {
-      ready = parsedSetup.savedKeys.has(bt.keyName)
+      ready = parsedSetup.savedKeys.has(bt.keyName) || (bt.id === 'slack' && parsedSetup.savedKeys.has('ALERT_BOT_TOKEN'))
       note = ready
         ? (orcaMatch ? 'Key saved · connected in Orca' : 'Key saved')
         : (orcaMatch ? 'Connected in Orca · needs watch key' : 'Needs API key')
@@ -1190,9 +1283,6 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
         viaComposio ? `${viaComposio} Composio inbox${viaComposio === 1 ? '' : 'es'}` : '',
       ].filter(Boolean)
       note = ready ? parts.join(' · ') : (bt.id === 'gmail' ? 'Add an inbox' : 'Needs Google sign-in')
-    } else if (bt.id === 'slack') {
-      ready = parsedSetup.savedKeys.has('WATCH_SLACK_READ_TOKEN') || parsedSetup.savedKeys.has('ALERT_BOT_TOKEN')
-      note = ready ? (orcaMatch ? 'Key saved · connected in Orca' : 'Key saved') : (orcaMatch ? 'Connected in Orca · needs watch key' : 'Needs a Slack key')
     } else if (bt.id === 'command') {
       note = 'Local shell commands'
     }
@@ -1226,6 +1316,12 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
       : 'Use this connector inside agent sessions when a watch fires, or save a direct API key / add a local MCP server to poll it.'
     let keyName: string | undefined
     let hasKey: boolean | undefined
+    if (transport === 'command' && !startable.has(name)) {
+      status = 'online-only'
+      statusNote = 'Not available to the background watcher. Add it to Claude Code to watch it.'
+      description = 'A connector on this Mac that only Orca knows about. The background watcher starts connectors from Claude Code’s own list.'
+      setupHint = 'Add the same server to Claude Code (its user settings, ~/.claude.json), then press ⟳ at the top.'
+    }
 
     if (isAgg && /composio/i.test(name)) {
       keyName = 'COMPOSIO_CONSUMER_KEY'
@@ -1305,8 +1401,9 @@ async function scanTools(): Promise<{ tools: WatchToolItem[]; error: string }> {
   const hidden = new Set(toolConfig.hiddenTools ?? [])
   for (const t of tools) t.hidden = hidden.has(t.id)
 
-  // Set-up tools first; the order within each group is unchanged.
-  tools.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status])
+  // Email first, since it is what most people start with, and scripts last; between them, set-up tools come first.
+  const rank = (t: WatchToolItem) => (t.id === 'gmail' ? -1 : t.id === 'command' ? 9 : STATUS_RANK[t.status])
+  tools.sort((a, b) => rank(a) - rank(b))
 
   return { tools, error: lastScanError }
 }
@@ -1413,29 +1510,16 @@ async function scanModels(): Promise<ModelOption[]> {
   return classifyAndSortModels(groups, { openrouterAllow })
 }
 
-/** The background job's name in launchd (macOS Login Items), and the names it had before 0.13. */
-const JOB_LABEL = 'com.j-nack.orca-watches'
-const OLD_JOB_LABELS = ['com.orca.watches', 'com.vaulta.watch']
+// Neither of these ever wrote anything: an older version offered them by mistake.
+const NO_WRITER = ['custom', 'off', 'none']
 
 async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daemon: DaemonStatus; engineConfig: AlertAndEngineConfig }> {
   const homeDir = watchHome()
   const installed = deps.exists(script())
-  let running = false
-  let summary = installed ? 'Installed' : 'Not installed yet'
-
-  if (installed) {
-    const loaded = async (label: string) =>
-      (await deps.run(['/bin/launchctl', 'list', label], 5_000).catch(() => ({ code: -1 }))).code === 0
-    if (await loaded(JOB_LABEL)) {
-      running = true
-      summary = 'Background watcher running (checks every 5 min)'
-    } else if ((await Promise.all(OLD_JOB_LABELS.map(loaded))).includes(true)) {
-      running = true
-      summary = 'Background watcher running from an older version. Reinstall it to update'
-    } else {
-      summary = 'Installed, background watcher not running'
-    }
-  }
+  const { running, old, job } = installed ? await jobState() : { running: false, old: false, job: false }
+  const summary = old ? 'Background watcher running from an older version. Reinstall it to update'
+    : running ? 'Background watcher running (checks every 5 min)'
+      : 'The background watcher is not running. Nothing is checking your watches.'
 
   let cfg: Record<string, unknown> = {}
   const raw = await deps.readText(join(homeDir, 'config.json'))
@@ -1461,11 +1545,11 @@ async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daem
     ownEmails: ownEmailsArr.join(', '),
     defaultGoogle: typeof cfg.default_google === 'string' ? cfg.default_google : '',
     orcaWake: cfg.orca_wake !== false,
-    pickupModel: typeof cfg.pickup_model === 'string' && cfg.pickup_model ? cfg.pickup_model : 'sonnet',
-    pickupBackupModel: typeof cfg.pickup_backup_model === 'string' && cfg.pickup_backup_model ? cfg.pickup_backup_model : 'none',
+    pickupModel: typeof cfg.pickup_model === 'string' && cfg.pickup_model && !NO_WRITER.includes(cfg.pickup_model) ? cfg.pickup_model : 'sonnet',
+    pickupBackupModel: typeof cfg.pickup_backup_model === 'string' && cfg.pickup_backup_model && !NO_WRITER.includes(cfg.pickup_backup_model) ? cfg.pickup_backup_model : 'none',
   }
 
-  return { daemon: { installed, running, homeDir, summary }, engineConfig }
+  return { daemon: { installed, running, job, homeDir, summary }, engineConfig }
 }
 
 async function getSettings(orca: OrcaWorkerApi): Promise<WatchSettingsState> {
@@ -1475,7 +1559,7 @@ async function getSettings(orca: OrcaWorkerApi): Promise<WatchSettingsState> {
   const [scanned, availableModels, setupRes] = await Promise.all([
     scanTools(),
     scanModels(),
-    deps.run(['/usr/bin/python3', setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
+    python([setupScript(), 'setup', 'status'], RUN_MS).catch(() => ({ code: -1, stdout: '', stderr: '' })),
   ])
   const parsedSetup = setupRes.code === 0 ? parseSetupStatus(setupRes.stdout) : { savedKeys: new Set<string>(), googleAccounts: [] }
   const { daemon, engineConfig } = await readDaemonAndEngineConfig(parsedSetup.savedKeys)
@@ -1495,6 +1579,7 @@ async function getSettings(orca: OrcaWorkerApi): Promise<WatchSettingsState> {
     daemon,
     engineConfig,
     lastScanError: scanned.error,
+    damagedConfig: (await readWatchConfig()) ? '' : configPath(),
   }
 }
 
@@ -1521,9 +1606,9 @@ async function saveSettings(
       if (patch[k] !== undefined && patch[k] !== before) {
         current[k] = patch[k] as string
         changed = true
-        if (k === 'summarizer' || k === 'summarizerCommand' || k === 'summarizerBackup' || k === 'summarizerBackupCommand') {
-          resetNeeded = true
-        }
+        // Every rewrite costs a model run per watch: only a different main model earns one, never "Off" or coming back from it.
+        if (k === 'summarizer' && patch[k] !== 'off' && before !== 'off') resetNeeded = true
+        if (k === 'summarizerCommand' && (patch.summarizer ?? current.summarizer) === 'custom') resetNeeded = true
       } else if (current[k] === undefined) {
         current[k] = before
       }
@@ -1549,32 +1634,48 @@ async function saveTools(
   orca: OrcaWorkerApi,
   input: { enabledTools: string[]; enabledSubItems: Record<string, string[]> },
 ): Promise<Outcome> {
-  toolConfig = {
+  const next = {
     enabledTools: [...new Set(input.enabledTools.filter(Boolean))],
     enabledSubItems: input.enabledSubItems ?? {},
     hiddenTools: toolConfig.hiddenTools ?? [],
   }
+  return (await setAllowed(orca, next)) ? { ok: true, message: 'Sources saved.' } : notSaved('Could not save your sources. Nothing was changed.')
+}
+
+/** Store what agents may use, in config.json first: that is the copy they read, so it decides whether the change happened. */
+async function setAllowed(orca: OrcaWorkerApi, next: ToolConfig): Promise<boolean> {
+  const written = await updateWatchConfig(cfg => {
+    cfg.watch_allowed_tools = next.enabledTools
+    cfg.watch_allowed_sub_items = next.enabledSubItems
+  })
+  if (!written) return false
+  toolConfig = next
   await orca.storage.set('toolConfig', toolConfig as never)
-
-  // Mirror allowlist into ~/.claude/watch/config.json so agents and watch.py respect the user's picks.
-  const cfgPath = join(watchHome(), 'config.json')
-  try {
-    const raw = await deps.readText(cfgPath)
-    let cfg: Record<string, unknown> = {}
-    if (raw) {
-      const parsed = JSON.parse(raw)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cfg = parsed as Record<string, unknown>
-    }
-    cfg.watch_allowed_tools = toolConfig.enabledTools
-    cfg.watch_allowed_sub_items = toolConfig.enabledSubItems
-    await deps.writeText(cfgPath, JSON.stringify(cfg, null, 2) + '\n')
-  } catch (err) {
-    orca.log(`could not update watch config.json allowlist: ${String(err).slice(0, 160)}`)
-  }
-
-  last = { ...last, enabledTools: [...toolConfig.enabledTools] }
+  last = { ...last, enabledTools: [...toolConfig.enabledTools], connected: connectedName() }
   orca.panels.post('watches.changed', last)
-  return { ok: true, message: 'Watchable tools updated.' }
+  return true
+}
+
+/** Tick something the person just connected. Connecting it is the consent. */
+function allow(orca: OrcaWorkerApi, tool: string, sub = ''): Promise<boolean> {
+  const add = (list: string[] = [], id: string) => [...new Set([...list, id])]
+  return setAllowed(orca, {
+    ...toolConfig,
+    enabledTools: add(toolConfig.enabledTools, tool),
+    enabledSubItems: sub ? { ...toolConfig.enabledSubItems, [tool]: add(toolConfig.enabledSubItems[tool], sub) } : toolConfig.enabledSubItems,
+  })
+}
+const CAN_WATCH = 'Agents can now watch it.'
+const TICK_IT = 'Tick it under Sources to let agents watch it.'
+
+async function markDone(orca: OrcaWorkerApi, id: string): Promise<Outcome> {
+  const r = row(id)
+  if (!r?.needs) return { ok: false, message: 'That watch is not asking for anything.' }
+  const listedIds = new Set(last.rows.map(x => x.id)) // watches that left the list leave this too
+  doneReports = { ...Object.fromEntries(Object.entries(doneReports).filter(([k]) => listedIds.has(k))), [id]: r.reportAt ?? 0 }
+  await orca.storage.set('doneReports', doneReports as never)
+  await refresh(orca, true)
+  return { ok: true, message: 'Done. It shows again if the chat asks for something else.' }
 }
 
 async function setIcon(
@@ -1610,19 +1711,30 @@ async function saveKeyToKeychain(keyName: string, rawSecret: string, label?: str
   return { ok: true, message: `Saved ${display} to Keychain.` }
 }
 
-async function setupKey(input: { keyName: string; secret?: string }): Promise<Outcome> {
+async function savedKeyNames(): Promise<Set<string>> {
+  const out = await python([setupScript(), 'setup', 'status'], RUN_MS)
+  return out.code === 0 ? parseSetupStatus(out.stdout).savedKeys : new Set()
+}
+
+async function setupKey(orca: OrcaWorkerApi, input: { keyName: string; secret?: string }): Promise<Outcome> {
   const keyName = String(input.keyName || '').trim()
   if (ALLOWED_SETUP_KEYS.has(keyName)) {
+    // Replacing a key leaves the tick as the person set it.
+    const source = BUILTIN_TOOLS.find(t => t.keyName === keyName)
+    const first = !!source && !(await savedKeyNames()).has(keyName)
+    let saved: Outcome
     if (typeof input.secret === 'string') {
-      return saveKeyToKeychain(keyName, input.secret)
+      saved = await saveKeyToKeychain(keyName, input.secret)
+    } else {
+      const out = await python([setupScript(), 'setup', 'ask', keyName], 320_000)
+      const msg = firstLine(out.stdout || out.stderr)
+      saved = out.code !== 0 ? { ok: false, message: msg || 'Key was not saved.' } : { ok: true, message: msg || `Saved ${keyName} to Keychain.` }
     }
-    const out = await deps.run(['/usr/bin/python3', setupScript(), 'setup', 'ask', keyName], 320_000)
-    const msg = firstLine(out.stdout || out.stderr)
-    if (out.code !== 0) return { ok: false, message: msg || 'Key was not saved.' }
-    return { ok: true, message: msg || `Saved ${keyName} to Keychain.` }
+    if (!saved.ok || !first) return saved
+    return { ok: true, message: `${saved.message} ${(await allow(orca, source.id)) ? CAN_WATCH : TICK_IT}` }
   }
   const existing = customApiTools.find(t => t.keyName === keyName)
-  if (existing) return setupCustomKeyInternal(null, existing.name, existing.keyName, input.secret)
+  if (existing) return setupCustomKeyInternal(orca, existing.name, existing.keyName, input.secret)
   return { ok: false, message: `Unsupported key: ${keyName || '(empty)'}.` }
 }
 
@@ -1641,10 +1753,9 @@ async function setupCustomKeyInternal(
   if (!CUSTOM_KEY_RE.test(keyName)) {
     return { ok: false, message: 'Key name must be uppercase letters, numbers, and underscores (e.g. LINEAR_API_KEY).' }
   }
-  if (ALLOWED_SETUP_KEYS.has(keyName)) {
-    return setupKey({ keyName, secret: rawSecret })
+  if (ALLOWED_SETUP_KEYS.has(keyName) && orca) {
+    return setupKey(orca, { keyName, secret: rawSecret })
   }
-  if (RESERVED_KEY_NAMES.has(keyName)) return { ok: false, message: `${keyName} belongs to a built-in tool. Choose another key name.` }
   if (orca) {
     const held = customApiTools.find(t => t.url && (t.keyName === keyName || t.id === `custom:${slugOf(toolName)}`))
     if (held) return { ok: false, message: `${held.name} is a connector with an API address. Remove it first, or fill in the address.` }
@@ -1726,10 +1837,14 @@ async function forgetPassword(address: string, host: string): Promise<void> {
   }
 }
 
-async function addMailbox(input: { address: string; via: string; host?: string; secret?: string }): Promise<Outcome> {
+const MAIL_NAMES: Record<string, string> = {
+  'imap.gmail.com': 'Gmail', 'imap.mail.me.com': 'iCloud', 'imap.mail.yahoo.com': 'Yahoo', 'imap.fastmail.com': 'Fastmail', 'imap.zoho.com': 'Zoho', 'imap.aol.com': 'AOL',
+}
+
+async function addMailbox(orca: OrcaWorkerApi, input: { address: string; via: string; host?: string; secret?: string }): Promise<Outcome> {
   const address = String(input.address || '').trim().toLowerCase()
   if (!EMAIL_RE.test(address)) return { ok: false, message: 'Enter a full email address.' }
-  if (!(await readWatchConfig())) return { ok: false, message: 'The watcher config file is damaged, so nothing was saved.' }
+  if (!(await readWatchConfig())) return notSaved('')
 
   let entry: MailAccount = { via: 'apple-mail' }
   let secret = ''
@@ -1750,7 +1865,10 @@ async function addMailbox(input: { address: string; via: string; host?: string; 
 
   // Try it before saving anything, so a typo cannot break an inbox that works. The password goes on stdin.
   const how = entry.host ? ['--host', entry.host] : ['--apple-mail']
-  const test = await deps.run(['/usr/bin/python3', setupScript(), 'setup', 'mail-test', address, ...how], 150_000, entry.host ? { input: secret } : undefined)
+  const test = await python([setupScript(), 'setup', 'mail-test', address, ...how], 150_000, entry.host ? { input: secret } : undefined)
+  if (test.code !== 0 && entry.host && /refused the sign-in/.test(test.stdout)) {
+    return { ok: false, message: `${MAIL_NAMES[entry.host] ?? entry.host} did not accept that password. Use an app password, not your normal one. Nothing was saved.` }
+  }
   if (test.code !== 0) {
     return { ok: false, message: firstLine(test.stdout || test.stderr).replace(/^FAIL\s+/, '') || 'Could not sign in to that inbox.' }
   }
@@ -1763,12 +1881,15 @@ async function addMailbox(input: { address: string; via: string; host?: string; 
   const written = await updateWatchConfig(cfg => {
     cfg.mail_accounts = { ...mailAccounts(cfg), [address]: entry }
   })
-  if (!written) return { ok: false, message: 'The watcher config file is damaged, so nothing was saved.' }
+  if (!written) return notSaved('Could not save the inbox. Nothing was changed.')
   if (before?.host && before.host !== entry.host) await forgetPassword(address, before.host)
-  return { ok: true, message: `Added ${address}. If the watcher was installed before this version, press Reinstall / restart.` }
+  if (before) return { ok: true, message: `Connected ${address}.` }
+  const ticked = await allow(orca, 'gmail', `inbox:${address}`)
+  const on = (await watcherState(true)).state === 'on'
+  return { ok: true, message: `Connected ${address}. ${ticked ? CAN_WATCH : TICK_IT}${on ? '' : ' Turn on the background watcher to start.'}` }
 }
 
-async function removeMailbox(input: { address: string }): Promise<Outcome> {
+async function removeMailbox(orca: OrcaWorkerApi, input: { address: string }): Promise<Outcome> {
   const address = String(input.address || '').trim().toLowerCase()
   const was = mailAccounts(await readWatchConfig())[address]
   if (!was) return { ok: false, message: 'That inbox is not there.' }
@@ -1777,25 +1898,33 @@ async function removeMailbox(input: { address: string }): Promise<Outcome> {
     delete all[address]
     cfg.mail_accounts = all
   })
-  if (!done) return { ok: false, message: 'The watcher config file is damaged, so nothing was removed.' }
+  if (!done) return notSaved('Could not remove the inbox. Nothing was changed.')
   if (was.host) await forgetPassword(address, was.host)
+  await setAllowed(orca, { ...toolConfig, enabledSubItems: Object.fromEntries(Object.entries(toolConfig.enabledSubItems).map(([k, v]) => [k, v.filter(x => x !== `inbox:${address}`)])) })
   return { ok: true, message: `Removed ${address}.` }
 }
 
 async function listMailAccounts(): Promise<Outcome & { addresses: string[] }> {
-  const out = await deps.run(['/usr/bin/python3', setupScript(), 'setup', 'mail-accounts'], 150_000)
+  const out = await python([setupScript(), 'setup', 'mail-accounts'], 150_000)
   if (out.code !== 0) return { ok: false, message: firstLine(out.stdout || out.stderr).replace(/^FAIL\s+/, ''), addresses: [] }
   const addresses = out.stdout.split('\n').map(s => s.trim().toLowerCase()).filter(s => EMAIL_RE.test(s))
   return { ok: true, message: addresses.length ? 'Read the accounts from Mail.' : 'Mail has no accounts.', addresses }
 }
 
-/** Change config.json without losing what else is in it. False when the file cannot be read as JSON. */
+const configPath = () => join(watchHome(), 'config.json')
+
+/** Why a change to config.json did not happen. A damaged file is never overwritten: it may hold inboxes and connectors. */
+async function notSaved(otherwise: string): Promise<Outcome> {
+  return { ok: false, message: (await readWatchConfig()) ? otherwise : `Your settings file is damaged, so nothing can be saved. Ask an agent to repair ${configPath()}.` }
+}
+
+/** Change config.json without losing what else is in it. False when it cannot be read as JSON or written. */
 async function updateWatchConfig(change: (cfg: Record<string, unknown>) => void): Promise<boolean> {
   const cfg = await readWatchConfig()
   if (!cfg) return false
   change(cfg)
   try { mkdirSync(watchHome(), { recursive: true }) } catch { /* ignore */ }
-  await deps.writeText(join(watchHome(), 'config.json'), JSON.stringify(cfg, null, 2) + '\n')
+  try { await deps.writeText(configPath(), JSON.stringify(cfg, null, 2) + '\n') } catch { return false }
   return true
 }
 
@@ -1838,14 +1967,15 @@ async function saveConnector(orca: OrcaWorkerApi, input: ConnectorInput): Promis
     const other = customApiTools.find(t => t.keyName === keyName && t.id !== id)
     if (other) return { ok: false, message: `${other.name} already uses ${keyName}. Choose another key name.` }
   }
-  if (!(await readWatchConfig())) return { ok: false, message: 'The watcher config file is damaged, so nothing was saved.' }
+  if (!(await readWatchConfig())) return notSaved('')
   if (secret) {
     const saved = await saveKeyToKeychain(keyName, secret, toolName)
     if (!saved.ok) return saved
   }
 
   // Saved again without retyping the key: keep the one it has.
-  const kept = customApiTools.find(t => t.id === id)?.keyName ?? ''
+  const was = customApiTools.find(t => t.id === id)
+  const kept = was?.keyName ?? ''
   const entry: CustomTool = { id, name: toolName, keyName: secret ? keyName : kept, url, header, prefix }
   const written = await updateWatchConfig(cfg => {
     cfg.custom_apis = {
@@ -1853,10 +1983,11 @@ async function saveConnector(orca: OrcaWorkerApi, input: ConnectorInput): Promis
       [slug]: { name: toolName, url, key_name: entry.keyName, header, prefix },
     }
   })
-  if (!written) return { ok: false, message: 'The watcher config file is damaged, so the connector was not saved.' }
+  if (!written) return notSaved('Could not save the connector.')
   customApiTools = [...customApiTools.filter(x => x.id !== id), entry]
   await orca.storage.set('customApiTools', customApiTools as never)
-  return { ok: true, message: `Saved ${toolName}. If the watcher was installed before this version, press Reinstall / restart.` }
+  if (was) return { ok: true, message: `Saved ${toolName}.` }
+  return { ok: true, message: `Saved ${toolName}. ${(await allow(orca, id)) ? CAN_WATCH : TICK_IT}` }
 }
 
 async function removeConnector(orca: OrcaWorkerApi, input: { id: string }): Promise<Outcome> {
@@ -1871,13 +2002,13 @@ async function removeConnector(orca: OrcaWorkerApi, input: { id: string }): Prom
     }
     cfg.watch_allowed_tools = enabledTools
   })
-  if (!done) return { ok: false, message: 'The watcher config file is damaged, so nothing was removed.' }
+  if (!done) return notSaved('Could not remove the connector. Nothing was changed.')
   toolConfig = { ...toolConfig, enabledTools }
   await orca.storage.set('toolConfig', toolConfig as never)
   last = { ...last, enabledTools: [...toolConfig.enabledTools] }
   customApiTools = customApiTools.filter(t => t.id !== tool.id)
   await orca.storage.set('customApiTools', customApiTools as never)
-    orca.panels.post('watches.changed', last)
+  orca.panels.post('watches.changed', last)
   return { ok: true, message: `Removed ${tool.name}.${tool.keyName ? ` Its key stays in Keychain as ${tool.keyName}.` : ''}` }
 }
 
@@ -1899,9 +2030,10 @@ async function setupWithAgent(
   const chosen = await setting(orca, 'reviseAgent')
   const agent = typeof chosen === 'string' && chosen ? chosen : 'claude'
   const toolLabel = input.toolName || input.toolId || 'watch sources'
+  const src = setupScript() // the plugin's own copy: the installed one is not there before the first install
   const prompt = input.toolId === 'add-new'
-    ? `Help me set up a new watchable tool or API key for the watch plugin (${script()}). Run \`/usr/bin/python3 "${script()}" check-sources\` and \`/usr/bin/python3 "${script()}" setup status\` first, explain which tools are ready vs missing, and walk me through adding the source I want (direct Keychain API key preferred over MCP connector when available).`
-    : `Help me set up "${toolLabel}" (${input.toolId}) for the watch plugin (${script()}). Check its current status with \`/usr/bin/python3 "${script()}" check-sources\`, explain what is needed, and walk me through getting it working (saving a direct API key in Keychain when supported, or connecting it cleanly).`
+    ? `Help me set up a new watchable tool or API key for the watch plugin (${src}). Run \`/usr/bin/python3 "${src}" check-sources\` and \`/usr/bin/python3 "${src}" setup status\` first, explain which tools are ready vs missing, and walk me through adding the source I want (direct Keychain API key preferred over MCP connector when available).`
+    : `Help me set up "${toolLabel}" (${input.toolId}) for the watch plugin (${src}). Check its current status with \`/usr/bin/python3 "${src}" check-sources\`, explain what is needed, and walk me through getting it working (saving a direct API key in Keychain when supported, or connecting it cleanly).`
   try {
     const res = await orca.host.call('agent.launch', { workspaceId: wsId, agent, prompt })
     await orca.host.call('terminal.focus', { terminalId: res.terminalId }).catch(() => undefined)
@@ -1912,21 +2044,30 @@ async function setupWithAgent(
 }
 
 async function installDaemon(orca: OrcaWorkerApi): Promise<Outcome> {
-  const src = deps.exists(bundledScript()) ? bundledScript() : script()
+  const src = setupScript()
   if (!deps.exists(src)) return { ok: false, message: 'Bundled watch engine not found.' }
-  const out = await deps.run(['/usr/bin/python3', src, 'install'], 30_000)
+  if (!(await hasTools())) return { ok: false, message: NEEDS_TOOLS }
+  const out = await python([src, 'install'], 30_000)
   if (out.code !== 0) {
     return { ok: false, message: `Install failed: ${firstLine(out.stderr || out.stdout)}` }
   }
-  await refresh(orca, true)
-  return { ok: true, message: firstLine(out.stdout) || 'Background watcher installed and running.' }
+  listen(orca) // the watches folder may not have been there when the plugin started
+  await refresh(orca, true, true)
+  return { ok: true, message: 'The background watcher is on. It checks every 5 minutes.' }
+}
+
+/** Apple's own window asks before it downloads anything. */
+async function getAppleTools(): Promise<Outcome> {
+  const out = await deps.run(['/usr/bin/xcode-select', '--install'], 15_000)
+  return out.code === 0
+    ? { ok: true, message: 'Follow Apple’s window, then press Check again. The download can take a while.' }
+    : { ok: false, message: `Apple’s installer did not open: ${firstLine(out.stderr || out.stdout)}` }
 }
 
 /** Stops the background job and removes it from macOS. Watches, cards and settings stay. */
 async function uninstallDaemon(orca: OrcaWorkerApi): Promise<Outcome> {
-  const src = deps.exists(bundledScript()) ? bundledScript() : script()
-  const out = await deps.run(['/usr/bin/python3', src, 'uninstall'], 30_000)
-  await refresh(orca, true)
+  const out = await python([setupScript(), 'uninstall'], 30_000)
+  await refresh(orca, true, true)
   const said = firstLine(out.stdout || out.stderr)
   return out.code === 0
     ? { ok: true, message: said || 'Background watcher stopped and removed.' }
@@ -1935,23 +2076,14 @@ async function uninstallDaemon(orca: OrcaWorkerApi): Promise<Outcome> {
 
 async function checkSources(): Promise<Outcome & { report: string }> {
   const src = deps.exists(script()) ? script() : bundledScript()
-  const out = await deps.run(['/usr/bin/python3', src, 'check-sources'], 45_000)
+  const out = await python([src, 'check-sources'], 45_000)
   const report = (out.stdout || out.stderr || '').trim()
-  return { ok: out.code === 0, message: out.code === 0 ? 'Source check finished.' : 'Some sources reported issues.', report }
+  return { ok: out.code === 0, message: out.code === 0 ? 'Every source you set up can be read.' : 'Some sources could not be read. See the report.', report }
 }
 
 async function saveEngineConfig(patch: Partial<AlertAndEngineConfig>): Promise<Outcome> {
-  const homeDir = watchHome()
-  const cfgPath = join(homeDir, 'config.json')
-  try { mkdirSync(homeDir, { recursive: true }) } catch { /* ignore */ }
-  let cfg: Record<string, unknown> = {}
-  const raw = await deps.readText(cfgPath)
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cfg = parsed as Record<string, unknown>
-    } catch { /* ignore */ }
-  }
+  const cfg = await readWatchConfig()
+  if (!cfg) return notSaved('')
 
   if (alertLevel(patch.alertDefault)) cfg.alert_default = patch.alertDefault === 'always' ? 'message' : patch.alertDefault
   if (typeof patch.macosNotify === 'boolean') cfg.macos_notify = patch.macosNotify
@@ -2006,8 +2138,8 @@ async function saveEngineConfig(patch: Partial<AlertAndEngineConfig>): Promise<O
     if (err) return { ok: false, message: err }
   }
 
-  await deps.writeText(cfgPath, JSON.stringify(cfg, null, 2) + '\n')
-  return { ok: true, message: 'Alerts & engine settings saved.' }
+  if (!(await updateWatchConfig(now => { for (const k of Object.keys(now)) delete now[k]; Object.assign(now, cfg) }))) return notSaved('Could not save your settings. Nothing was changed.')
+  return { ok: true, message: 'Settings saved.' }
 }
 
 async function testAlert(channel: 'macos' | 'slack' | 'phone' | 'notify', draft?: Partial<AlertAndEngineConfig>): Promise<Outcome> {
@@ -2051,7 +2183,7 @@ async function testAlert(channel: 'macos' | 'slack' | 'phone' | 'notify', draft?
         'dest = sys.argv[3] or m.config().get("slack_dm_user") or m.config().get("alerts_channel") or None',
         'm.slack_dm(sys.argv[2], channel=dest, owner_routes=False)',
       ].join('\n')
-      out = await deps.run(['/usr/bin/python3', '-c', code, src, msg, draftDest], 25_000, env ? { env } : undefined)
+      out = await python(['-c', code, src, msg, draftDest], 25_000, env ? { env } : undefined)
     } catch (err) {
       return { ok: false, message: `Slack alert failed: ${String(err instanceof Error ? err.message : err).slice(0, 160)}` }
     } finally {
@@ -2232,8 +2364,7 @@ async function reassignWatch(
 ): Promise<Outcome> {
   const r = row(input.id)
   if (!r || !ID.test(input.id)) return { ok: false, message: 'That watch is no longer in the list.' }
-  const argv = [
-    '/usr/bin/python3',
+  const args = [
     deps.exists(script()) ? script() : bundledScript(),
     'reassign',
     input.id,
@@ -2244,11 +2375,11 @@ async function reassignWatch(
     '--session-id', input.sessionId || '',
     ...(input.chat ? ['--chat', input.chat] : []),
   ]
-  let out = await deps.run(argv, RUN_MS)
+  let out = await python(args, RUN_MS)
   // If installed watch.py is older and lacks `reassign`, fall back to bundled engine/watch.py
   if (out.code !== 0 && /invalid choice: 'reassign'/i.test(out.stderr) && deps.exists(bundledScript())) {
-    argv[1] = bundledScript()
-    out = await deps.run(argv, RUN_MS)
+    args[0] = bundledScript()
+    out = await python(args, RUN_MS)
   }
   if (out.code !== 0) {
     return { ok: false, message: `Could not switch session: ${firstLine(out.stderr || out.stdout)}` }
@@ -2313,11 +2444,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.saveSettings', async patch => kept(() => saveSettings(orca, patch)))
   orca.panels.handle('watches.saveTools', async input => kept(() => saveTools(orca, input)))
   orca.panels.handle('watches.setHidden', async input => kept(() => setHidden(orca, input)))
-  orca.panels.handle('watches.addMailbox', async input => { await ready; return addMailbox(input) })
-  orca.panels.handle('watches.removeMailbox', async input => { await ready; return removeMailbox(input) })
+  orca.panels.handle('watches.addMailbox', async input => kept(() => addMailbox(orca, input)))
+  orca.panels.handle('watches.removeMailbox', async input => kept(() => removeMailbox(orca, input)))
   orca.panels.handle('watches.listMailAccounts', async () => listMailAccounts())
   orca.panels.handle('watches.setIcon', async input => kept(() => setIcon(orca, input)))
-  orca.panels.handle('watches.setupKey', async input => { await ready; return setupKey(input) })
+  orca.panels.handle('watches.setupKey', async input => kept(() => setupKey(orca, input)))
   orca.panels.handle('watches.setupCustomKey', async input => kept(() => setupCustomKeyInternal(orca, input.toolName, input.keyName, input.secret)))
   orca.panels.handle('watches.saveConnector', async input => kept(() => saveConnector(orca, input)))
   orca.panels.handle('watches.removeConnector', async input => kept(() => removeConnector(orca, input)))
@@ -2330,6 +2461,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.listTargets', async () => listTargets(orca))
   orca.panels.handle('watches.reassign', async input => reassignWatch(orca, input))
   orca.panels.handle('watches.markSeen', async () => markSeen(orca))
+  orca.panels.handle('watches.markDone', async ({ id }) => kept(() => markDone(orca, id)))
+  orca.panels.handle('watches.getAppleTools', async () => getAppleTools())
 
   orca.commands.register('watches.show', async () => showPanel())
 
@@ -2351,6 +2484,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   timer = setInterval(() => void refresh(orca, true), REFRESH_MS)
   // Never keep a process alive just for the refresh (tests, a stopping worker).
   ;(timer as { unref?: () => void }).unref?.()
+  listen(orca)
+}
+
+/** Refresh when a watch file changes. Set again after an install, which is when the folder first appears. */
+function listen(orca: OrcaWorkerApi): void {
+  unwatch?.()
   unwatch = deps.watchDir(join(watchHome(), 'watches'), () => {
     if (debounce) clearTimeout(debounce)
     debounce = setTimeout(() => void refresh(orca), 1500)
@@ -2366,6 +2505,7 @@ export function deactivate(): void {
   timer = null
   debounce = null
   unwatch = null
-  last = { rows: [], repos: [], botFolders: [], iconOverrides: {}, enabledTools: [], readAt: 0, error: '' }
+  last = emptyBoard()
+  watcherSeen = null
   lastJson = ''
 }

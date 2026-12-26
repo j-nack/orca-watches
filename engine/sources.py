@@ -58,6 +58,7 @@ COMPOSIO_MCP = "https://connect.composio.dev/mcp"
 CLICKUP = "https://api.clickup.com/api/v2"
 
 QUO = "https://api.openphone.com/v1"
+MAX_PAGES = 10                     # pages of 100-200 entries read from one thread before giving up out loud
 MAX_LINES = 20                     # change lines reported per event; the rest are counted
 AUTO_SUBJECT = re.compile(
     r"^\s*(automatic reply|auto[- ]?reply|out of (the )?office|auto:|autoreply|"
@@ -69,9 +70,25 @@ AUTO_SUBJECT = re.compile(
     re.I,
 )
 
+BOUNCE_SENDER = re.compile(r"^(mailer-daemon|postmaster)@", re.I)
+BOUNCE_SUBJECT = re.compile(r"^\s*(delivery status notification|undeliverable|undelivered mail|returned mail|"
+                            r"failure notice|mail delivery (failed|subsystem))", re.I)
+
+
+def is_bounce(m):
+    """The mail system saying a message was not delivered; "delayed, still trying" is not one."""
+    subject = m.get("subject") or ""
+    if re.search(r"delay", subject, re.I):
+        return False
+    return bool(BOUNCE_SUBJECT.match(subject) or BOUNCE_SENDER.match(addr(m["sender"])))
+
 
 class SourceError(Exception):
     """The tool could not be read. Never treated as 'nothing changed'."""
+
+
+class NotSetUp(SourceError):
+    """This source has no key or sign-in on this Mac: a state to report, not a fault."""
 
 
 class TruncatedReply(SourceError):
@@ -256,6 +273,8 @@ def default_google(service=None):
     logins = google_logins(service)
     if len(logins) == 1:
         return next(iter(logins))
+    if not logins:
+        raise NotSetUp("no Google sign-in for this is saved on this Mac")
     raise SourceError(f"no default_google in {CONFIG}; add the Google login to use when a watch names none")
 
 
@@ -720,8 +739,13 @@ class Gmail(Source):
         hits = [m for m in new["messages"]
                 if m["internal_ms"] > self.target.get("after_ms", 0) and m["id"] != self.target.get("start_id")
                 and "DRAFT" not in m["labels"] and ("SENT" not in m["labels"] or self.opts.get("include_own"))
-                and addr(m["sender"]) not in mine and addr(m["sender"]) != ""
+                and addr(m["sender"]) not in mine and addr(m["sender"]) != ""]
+        bounces = [m for m in hits if is_bounce(m)]
+        hits = [m for m in hits if m not in bounces
                 and not m.get("auto") and not AUTO_SUBJECT.match(m.get("subject") or "")]
+        if not hits and bounces:
+            m = max(bounces, key=lambda m: m["internal_ms"])
+            return [f"Your email was not delivered: \"{m.get('subject', '')}\". Check the address and send it again."]
         if not hits:
             return []
         m = max(hits, key=lambda m: m["internal_ms"])
@@ -866,7 +890,7 @@ class ClickUp(Source):
     def h(self):
         tok = read_env_value("CLICKUP_API_TOKEN")
         if not tok:
-            raise SourceError("the ClickUp key is not saved on this Mac (run watch setup)")
+            raise NotSetUp("the ClickUp key is not saved on this Mac (add it under Settings > Sources)")
         return {"Authorization": tok}
 
     def me(self):
@@ -1053,7 +1077,7 @@ class Slack(Source):
         # channel the owner can; without it, fall back to Alert Bot, which sees only channels it was added to.
         tok = read_env_value("WATCH_SLACK_READ_TOKEN") or alert_bot_token()
         if not tok:
-            raise SourceError("No Slack key is saved on this Mac. Save one under Settings > Alerts (WATCH_SLACK_READ_TOKEN or ALERT_BOT_TOKEN)")
+            raise NotSetUp("No Slack key is saved on this Mac. Save one under Settings > Sources > Slack (WATCH_SLACK_READ_TOKEN or ALERT_BOT_TOKEN)")
         return {"Authorization": "Bearer " + tok}
 
     def what(self):
@@ -1066,7 +1090,15 @@ class Slack(Source):
             url = f"https://slack.com/api/conversations.replies?channel={t['channel']}&ts={t['thread']}&limit=200"
         else:
             url = f"https://slack.com/api/conversations.history?channel={t['channel']}&limit=100"
-        d = http_json(url, headers=self.h())
+        d, msgs, cursor = {}, [], ""
+        for page in range(MAX_PAGES + 1):
+            if page == MAX_PAGES:       # say so: a reply past the last page would never be seen
+                raise SourceError(f"the Slack thread {t['thread']} is too long to read in full; watch a newer thread")
+            d = http_json(url + (f"&cursor={urllib.parse.quote(cursor)}" if cursor else ""), headers=self.h())
+            msgs += d.get("messages") or []
+            cursor = (d.get("response_metadata") or {}).get("next_cursor") if t.get("thread") and d.get("ok") else ""
+            if not cursor:
+                break
         if not d.get("ok"):
             hint = {"not_in_channel": " (add the Alert Bot app to that channel)",
                     "channel_not_found": " (add the Alert Bot app to that channel; public channels and direct messages cannot be read)",
@@ -1074,10 +1106,10 @@ class Slack(Source):
                     }.get(d.get("error"), "")
             raise SourceError(f"Slack refused reading {t['channel']}: {d.get('error')}{hint}")
         return {"msgs": {m["ts"]: {"user": m.get("user", ""), "bot": bool(m.get("bot_id") or m.get("subtype") == "bot_message"),
-                                   "text": clip(m.get("text"), 400)} for m in d.get("messages", [])}}
+                                   "text": clip(m.get("text"), 400)} for m in msgs}}
 
     def changes(self, base, new):
-        me = read_env_value("REPLY_WATCH_SLACK_USER")
+        me = read_env_value("REPLY_WATCH_SLACK_USER") or local_config().get("slack_dm_user")
         out = []
         for ts, m in sorted(new["msgs"].items()):
             if ts in base["msgs"] or float(ts) <= self.target.get("since", 0):
@@ -1264,10 +1296,16 @@ class GitHub(Source):
                 raise SourceError(f"GitHub pull request {repo}#{num} could not be read")
 
         def listing(path, key=None):
-            d = gh_api(path)
-            if key is not None:
-                d = d.get(key, []) if isinstance(d, dict) else []
-            return d if isinstance(d, list) else []
+            out = []
+            for page in range(1, MAX_PAGES + 1):      # GitHub lists the oldest first, so new ones are on the last page
+                d = gh_api(path + (f"&page={page}" if page > 1 else ""))
+                if key is not None:
+                    d = d.get(key, []) if isinstance(d, dict) else []
+                d = d if isinstance(d, list) else []
+                out += d
+                if len(d) < 100:
+                    return out
+            raise SourceError(f"{repo}#{num} has over {MAX_PAGES * 100} entries in one list, too many to read in full")
 
         comments = listing(f"{base}/issues/{num}/comments?per_page=100")
         reviews = listing(f"{base}/pulls/{num}/reviews?per_page=100") if pr else []

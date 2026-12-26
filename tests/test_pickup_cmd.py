@@ -1,41 +1,33 @@
-"""The write-up command for Antigravity: agy takes --model, not -m."""
-from pathlib import Path
-import subprocess
-import sys
+"""Closed-session write-ups run only on agents this plugin can hold to read-only."""
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
-import watch
+os.environ.setdefault("WATCH_HOME", tempfile.mkdtemp())
+import sys  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "engine"))
+import watch  # noqa: E402
 
 
 class PickupCommandTests(unittest.TestCase):
-    def run_pickup(self, found):
-        seen = {}
+    def run_on(self, exe):
+        done = type("R", (), {"returncode": 0, "stdout": "ok", "stderr": ""})()
+        with patch.object(watch, "_find_cli", return_value=exe), \
+                patch.object(watch.subprocess, "run", return_value=done) as run:
+            return run, watch._run_pickup_spec({"id": "c0ffee01", "cwd": "/", "what": "x", "source": "gmail"}, "codex:gpt-x")
 
-        def fake_run(cmd, **kw):
-            seen["cmd"] = cmd
-            return subprocess.CompletedProcess(cmd, 0, stdout="a note", stderr="")
-
-        w = {"cwd": "/nonexistent", "status": "delivered", "source": "command", "what": "x", "changes": ["c"]}
-        with patch.object(watch, "_find_cli", side_effect=lambda n: found.get(n, "")), \
-                patch.object(watch.subprocess, "run", side_effect=fake_run), \
-                patch.object(watch, "pickup_prompt", return_value="PROMPT"):
-            ok, text = watch._pickup_other_cli(w, "antigravity", "gemini-4-hydrogen")
-        return ok, text, seen.get("cmd")
-
-    def test_agy_gets_model_flag(self):
-        ok, _, cmd = self.run_pickup({"agy": "/bin/agy"})
+    def test_codex_runs_in_its_read_only_sandbox(self):
+        run, (ok, _) = self.run_on("/bin/codex")
+        cmd = run.call_args.args[0]
         self.assertTrue(ok)
-        self.assertIn("--model", cmd)
-        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-4-hydrogen")
-        self.assertNotIn("-m", cmd)
+        self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+        self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-x")
 
-    def test_no_agy_means_no_command(self):
-        ok, text, cmd = self.run_pickup({"gemini": "/bin/gemini"})
+    def test_no_codex_means_no_command(self):
+        run, (ok, _) = self.run_on("")
         self.assertFalse(ok)
-        self.assertIsNone(cmd)
-        self.assertIn("agy", text)
+        run.assert_not_called()
 
 
 if __name__ == "__main__":
