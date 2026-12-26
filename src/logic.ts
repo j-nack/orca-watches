@@ -96,7 +96,7 @@ export function filterRows(rows: readonly WatchRow[], f: Filter): WatchRow[] {
     (f.source === '' || r.source === f.source) &&
     (f.showHidden ? hidden.has(r.id) : !hidden.has(r.id)) &&
     (f.repo === '' || r.repo === f.repo) &&
-    (!q || [r.label, r.name, r.summary?.title ?? '', r.what, r.waitingFor, r.workspaceName, r.repo, r.id].some(s => s.toLowerCase().includes(q))))
+    (!q || [r.label, r.name, r.summary?.title ?? r.fallbackTitle ?? '', r.summary?.waiting ?? '', r.summary?.changed ?? '', r.needs, r.what, r.waitingFor, r.workspaceName, r.repo, r.id].some(s => s.toLowerCase().includes(q))))
 }
 
 export function counts(rows: readonly WatchRow[], hidden: readonly string[]): Record<Bucket, number> {
@@ -225,10 +225,42 @@ export function declutter(text: string): string {
     .trim()
 }
 
-/** A short title from the label alone, used until a summary exists. */
-export function shortTitle(label: string): string {
-  const first = declutter(label).split(/(?<=[.;!?])\s|\s[—–-]\s/)[0] ?? label
-  return clip(first, 44)
+/** Recover context from the card even when a model is off, stale or chose the sender.
+ * Never invent a brand from an address. A domain can only confirm an existing label. */
+export function watchTitle(r: Pick<SummaryInput, 'label' | 'waitingFor' | 'repo'>, summary?: Summary): string {
+  const label = withoutHome(declutter(scrubForSummary(r.label)), r.repo ?? '')
+  const title = withoutHome(summary?.title || label, r.repo ?? '').replace(/[:\s]+$/, '')
+  const waiting = [r.waitingFor, summary?.waiting || ''].join('\n')
+  const parts = /^([^,:]{1,32})([:,])\s+(.+)$/.exec(label)
+  const head = parts?.[1] || ''
+  const lower = (s: string) => s.toLowerCase()
+  const contains = (s: string, word: string) => lower(s).includes(lower(word))
+  const thread = /\b(?:[Ii]n|[Oo]n) (?:the )?([A-Z][\w&'-]*(?: [A-Z][\w&'-]*){0,3}) (?:email |mail )?thread\b/.exec(waiting)?.[1]
+  const domainMatch = head && [...r.waitingFor.matchAll(/@([\w-]+)\./g)].some(m => lower(m[1]) === lower(head))
+  const location = /^(?:unit|site|lot|store|property)\s+#?\d+$/i.test(head)
+  const split = /^(.+?)(?::\s+|\s+[–—-]\s+)(.+)$/.exec(title)
+  // A structured label supplies the context when the generated heading is just the contact.
+  const contact = split && contains(waiting, split[1]) && !contains(waiting, head + ' at ' + split[1])
+  const labeled = parts?.[2] === ':' && contact && !/^(?:re|fwd?|reply|email|thread|task|watch|request|update)$/i.test(head)
+  const prefix = (thread && lower(head) === lower(thread) ? head : thread) || (domainMatch || location || labeled ? head : '')
+  // When the label and the named thread agree, the label is a better topic than a generic mail subject.
+  if (parts && thread && lower(thread) === lower(head)) {
+    const topic = parts[3].replace(/^(?:answer|reply|response) to (?:our |my |the )?/i, '')
+    if (topic && !/^(?:reply|status|update|follow.up|email|response)$/i.test(topic)) return clip(head + ': ' + topic, 60)
+  }
+  if (parts && location && !contains(title, head)) return clip(head + ': ' + parts[3], 60)
+  if (prefix && !contains(title, prefix) && lower(prefix) !== lower(r.repo || '')) {
+    const detail = split ? split[2] : title
+    return clip(prefix + ': ' + detail, 60)
+  }
+  // Older cards often used "Contact, Site and topic". Keep the contact in the waiting line.
+  if (parts?.[2] === ',' && !prefix && contains(waiting, head) &&
+      (lower(title).startsWith(lower(head) + ' ') || lower(split?.[1] || '') === lower(head))) {
+    const detail = parts[3]
+    const person = lower(waiting).startsWith(lower(head) + ' ') || contains(waiting, 'asking ' + head)
+    if (person && /^[A-Z]/.test(detail) && !/^(?:re|reply|follow.up|status|update)\b/i.test(detail)) return clip(detail, 60)
+  }
+  return clip(title || 'Watch', 60)
 }
 
 /** The first sentence of a long field, decluttered. */
@@ -328,19 +360,21 @@ export function summaryPrompt(r: SummaryInput, pickup: string, pairs: readonly [
   const subject = c((r.subject ?? '').replace(/^(?:\s*(?:re|fwd?|aw)\s*:)+\s*/i, '')).slice(0, 160)
   return [
     'Summarize this watch for a dashboard a busy person glances at. Reply with JSON only, no prose:',
-    `{"title": "at most 34 characters: who or what it waits on, a colon, then the topic in 2 to 4 words", "waiting": "at most 12 words: the one thing being waited for, with who and what", "onFire": ["1 to 3 steps, at most 8 words each, starting with a verb"]${fired ? ', "changed": "at most 15 words: what happened"' : ''}}`,
+    `{"title": "at most 48 characters: company, site or project followed by a colon and the specific topic", "waiting": "at most 16 words: what would count as a change, with who and what", "onFire": ["1 to 3 steps, at most 8 words each, starting with a verb"]${fired ? ', "changed": "at most 15 words: what happened"' : ''}}`,
     'Rules:',
     `- Speak to the dashboard owner${name ? ` (${name})` : ''} as "you"; never use their name. Say "your" only for what the text says is theirs.`,
     `- Use exactly these keys, all of them: "title", "waiting", "onFire"${fired ? ', "changed"' : ''}.`,
-    '- title: name the real subject, not "email thread" or "reply". Drop words until it fits in 34 characters.',
+    '- Lead with the company or organization in the label or card. If absent use the property, project, product or specific issue. Use a person only when no better context exists. Never guess an affiliation.',
+    '- Distinguish similar watches with the site, document or decision. For example, "Acme: Riverside lease renewal". Avoid generic titles like "Sam: reply" and "Status update".',
+    '- waiting: add information beyond the title. Name the contact here if known and the concrete question, deliverable or threshold. Preserve alternatives and deadlines. Do not turn any reply into an approval.',
     home ? `- "${home}" is where the watch lives, not who it waits on, and the dashboard already shows it. Leave it out of the title.` : '',
-    subject ? '- For an email, the title is the person being waited on, a colon, then the most specific words of the email subject (what is being discussed, not just a company name).' : '',
-    '- onFire: only steps written under "When it fires", in that order. Keep an "if" condition when the step has one. One step is fine; never add a step to fill the list. If nothing is written there, use [].',
-    '- Plain words. Leave out ids, item and ticket numbers, phone numbers, email addresses, file names and message times.',
+    subject ? '- Use the email subject for topic details only. Prefer the label and card over generic subjects, sender names or signatures.' : '',
+    '- onFire: only steps written under "When it fires", in that order. Name the concrete object of each action. Keep an "if" condition when the step has one. One step is fine; never add a step to fill the list. If nothing is written there, use [].',
+    '- Use plain words. Keep meaningful unit numbers and dates. Omit internal IDs, phone numbers, email addresses, file paths and message timestamps.',
     '- Finish every line; use fewer words rather than running long.',
     fired ? '- changed: use only "What changed" and the write-up. If they give only a sender and a subject, say who replied and about what, and stop there. Never guess what a message says.' : '',
     pairs.length ? `- Use these abbreviations: ${pairs.map(([l, s]) => `${l} = ${s}`).join('; ')}` : '',
-    guide,
+    guide ? guide + '\nKeep company and topic first even when a style example uses a name.' : '',
     '',
     `Label: ${c(withoutHome(r.label, home))}`,
     `Tool: ${sourceName(r.source)}`,
@@ -439,7 +473,7 @@ export function withoutHome(title: string, home: string): string {
 
 /** What the panel shows for a row: the model's summary when there is one, else the short versions. */
 export function display(r: WatchRow): Summary {
-  const base = r.summary ?? { title: shortTitle(r.label), waiting: firstSentence(r.waitingFor, 110), onFire: bullets(r.onFire), changed: '' }
+  const base = r.summary ?? { title: r.fallbackTitle || watchTitle(r), waiting: firstSentence(r.waitingFor, 110), onFire: bullets(r.onFire), changed: '' }
   return { ...base, title: r.name || withoutHome(base.title, r.repo) }
 }
 

@@ -133,6 +133,8 @@ export interface WatchRow {
   botFolder: string
   /** The person's own name for the watch; '' when they have not renamed it. */
   name: string
+  /** Context from the card, also available when summaries are off. */
+  fallbackTitle?: string
   /** A short, model-written version for glancing; null until one is made. */
   summary: { title: string; waiting: string; onFire: string[]; changed: string; by?: string } | null
   /** Why the summary model could not write one, when it tried and failed. Absent while one is pending or exists. */
@@ -159,6 +161,7 @@ export interface BotFolder {
 }
 
 export interface Board {
+  needsAlertUpdate?: boolean
   rows: WatchRow[]
   /** Every repo that has or had a watch, for the filter. */
   repos: string[]

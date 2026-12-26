@@ -3,7 +3,7 @@
 **Stop polling your agents.** Watches is a right-sidebar panel and status bar item for [Orca](https://orca.dev) that keeps track of everything your agents are waiting on — replies, reviews, status moves, file changes, CI results — and wakes the conversation when something changes.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.11.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.11.0)
+[![Version](https://img.shields.io/badge/version-0.12.0-111827.svg)](https://github.com/j-nack/orca-watches/tree/v0.12.0)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)
 ![Orca](https://img.shields.io/badge/Orca-%E2%89%A51.4.291-6b7280.svg)
 
@@ -12,7 +12,7 @@
   <img src="docs/watches-detail.png" width="32%" alt="Watch detail with session controls, how the watch tells you, and its card" />
   <img src="docs/watches-alerts.png" width="32%" alt="Alerts settings with the usual alert level and the notification channels" />
 </p>
-<p align="center"><sub>List · detail · alerts — Watches 0.11.0 with example data.</sub></p>
+<p align="center"><sub>List · detail · alerts — Watches 0.12.0 with example data.</sub></p>
 
 **Contents:** [Why Watches](#why-watches) · [Requirements](#requirements) · [Install](#install) · [Quick start](#quick-start) · [Watchable sources](#watchable-sources) · [Settings](#settings) · [Features](#features) · [How it works](#how-it-works) · [Privacy & security](#privacy--security) · [Troubleshooting](#troubleshooting) · [Develop](#develop) · [Known limitations](#known-limitations) · [License](#license)
 
@@ -38,7 +38,7 @@
 1. In Orca, open **Settings → Plugins → Add plugin → From a Git URL**.
 2. Enter:
    ```text
-   https://github.com/j-nack/orca-watches#v0.11.0
+   https://github.com/j-nack/orca-watches#v0.12.0
    ```
 3. Review the requested access and approve the plugin.
 4. The [Orca plugin listing](https://orca.dev/plugins/j-nack/orca-watches) shows catalog availability.
@@ -49,7 +49,7 @@ To update later: **Settings → Plugins → Watches → Update**, or run:
 orca plugin update j-nack.watches
 ```
 
-An install from a version tag, like the one above, moves to the newest version tag.
+An install from a version tag, like the one above, moves to the newest version tag. **Upgrading from 0.11 or earlier?** In **Settings → Watcher**, reinstall the background watcher too. Until then the older watcher can still send routine texts. Reinstalling replaces local changes to the watcher code.
 
 ## Quick start
 
@@ -57,9 +57,19 @@ An install from a version tag, like the one above, moves to the newest version t
 2. Open **Settings → Watcher** and click **Install & start watcher**. This installs the five-minute background watcher in `~/.watch`.
 3. Open **Settings → Sources** and enable the tools you use. Add an email inbox, save an API key, or connect a service in Orca; **Test all sources** verifies credentials and connectivity.
 4. Ask an agent to watch something — for example, *“Watch the vendor email thread for a reply and let me know.”* The agent proposes a watch card, starts the watch, and is woken when it fires.
-5. Decide how loud it should be under **Settings → Alerts → When a watch fires, tell me**. The default, **Only when I’m needed**, stays silent while a chat handles the change.
+5. Decide how loud it should be under **Settings → Alerts → When a watch fires, tell me**. The default, **When needed**, stays silent while a chat handles the change.
 
 The watcher checks every five minutes while your Mac is awake. A watch can also be resumed in a new conversation: it remembers the session that started it. Use **Switch session** only when you want to move it deliberately.
+
+## Texts for urgent watches
+
+No default sends texts. Choose **When needed** for decisions and unhandled changes, **Always, no texts** for every change, or **Panel only** to read changes in Watches. Problems reading a source still raise a non-text alert.
+
+1. Sign in to Messages on the Mac that checks your watches. In **Settings → Alerts → Text messages**, enter an iMessage phone number with country code or an Apple Account email. Saving sends nothing. **Review test** shows the destination before you send.
+2. On a time-sensitive watch, choose **How it tells you → Text when it fires**. For example, a contractor may need a gate code before leaving the site. Your agent can suggest this option when proposing the watch. You decide whether to use it.
+3. To stop texts for that watch, choose **Use my default**. Follow-ups, reports, retries of reports and expiration notices do not request a text.
+
+An older **Every time** default keeps its frequency without texts. A watch individually set to **Every time** retains its opt-in. **Advanced alerts** supports a custom text service and a separate non-text fallback when Slack is unavailable. Keep texting scripts in the text service field. Watches recognizes common legacy phone scripts by name but cannot determine what an arbitrary script sends.
 
 ## Watchable sources
 
@@ -137,10 +147,10 @@ Watches uses Orca's compact, monochrome visual language: neutral icon tiles, gra
 - **Pinned watches.** Pin as many as you like with the pin on a row or in its detail view. They stay on top in your own order, outside the sort and grouping; drag them (or use the arrow keys on the handle) to reorder.
 - **Bots apart from workspaces.** Under **Sort and filter → Group**, choose **Bots by folder, then workspaces** to see your bots under the same folders as in Orca's sidebar, then bots in no folder, then workspaces. Every heading folds, and **Fold all** beside the search box leaves only the names and counts.
 - **The same in every window.** Pins, folded headings, sort, grouping, hidden watches and list display follow you between Orca windows as you change them. The tab, search, filters and open watch stay with each window.
-- **Short summaries with primary + backup models.** Each watch gets a short title that says who or what it waits on and the topic (for email, taken from the subject line), a one-line “waiting for”, what changed, and “when it fires” bullets. The watch's own page shows “Waiting for” in the full words of its card. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode. With a llama.cpp model server, a model that wasn’t already in memory is unloaded again as soon as the summaries are written.
+- **Short summaries with primary + backup models.** Titles lead with a company, site or project and the topic. The line below shows the contact and expected change, or the action you need to take. Both Compact and Comfortable respect your title and summary choices. The watch's own page shows “Waiting for” in the full words of its card. Pick any model connected in Orca, a model running on your Mac (Ollama, LM Studio or llama.cpp), a custom command, or off; a backup model takes over if the primary fails or hits a limit. Each model is listed once, grouped by provider, and OpenRouter is cut to the models you have set up in OpenCode. With a llama.cpp model server, a model that wasn’t already in memory is unloaded again as soon as the summaries are written.
 - **Rename and teach.** Give a watch your own title with the pencil; recent renames guide future summary titles.
 - **Guided card editing.** Edit watch cards in a guided form, switch to raw markdown, or launch **Revise with agent** — validated through `watch.py edit-card`.
-- **Told only when it matters.** By default a watch stays silent while a chat handles the change, and tells you when no chat could take it, when the chat needs you, or when it stops without saying. Set your usual level in **Settings → Alerts** (only when needed, every time, message but never phone, or nothing); an agent can suggest a different one for a single watch, and you can change it on that watch. This works the same for every agent: the watcher sends the notice, not the agent.
+- **Alerts by watch.** Choose a default in **Settings → Alerts**. Texts require a configured service and a specific watch set to **Text when it fires**.
 - **Flexible alerts.** macOS notifications work out of the box. Optionally connect Slack Bot alerts, phone/SMS or any custom command/webhook (Quo, iMessage, Pushover, Discord, scripts), or a Healthchecks.io dead-man's switch — each with a **Test** button.
 - **Closed-session write-ups and wake.** The plugin reopens sleeping Orca sessions when a watch fires: a terminal conversation is resumed in a new background terminal, and a chat in Orca's chat pane is sent one fixed line that wakes it in its own conversation, with the model and permission mode the chat keeps. A chat that is mid-turn or waiting on a person is never sent to; the watcher tries again every 5 minutes (for up to an hour mid-turn, 20 minutes when it waits on a person; a due follow-up is not retried) and then falls back to the write-up. No background task runs inside a chat, and a waiter in any other session ends itself after 110 minutes; the watcher carries on, so nothing needs restarting. After a Mac restart the wake opens Orca if it is not running (it does not take the foreground), waits for it, and tries again on each sweep for 20 minutes before falling back to the write-up; a chat Orca no longer lists is resumed by its conversation in a background terminal in the same workspace. For closed sessions, pick a write-up model and backup model for automatic failover.
 - **Restart and downtime notes.** The watcher records when it last ran. When a sweep runs after a long silence (a restart, a shutdown, a long sleep), every watch that fires on that catch-up says so: "this Mac was not checking watches from … to … (41 hours); it restarted at …", in the write-up and the notice. Changes made while nobody was checking are still found, because each watch compares against its saved baseline.

@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import {
   applyCardEdits, classifyAndSortModels, isAggregatorName, matchBuiltinForMcp, parseAbbreviationsCsv,
-  ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, withoutHome, botHomeOf, parseBotFolders, writeUpBody, waitingText,
+  watchTitle, display, ownerFirstName, parseCard, parseComposioInboxes, parseSetupStatus, parseSummary, repoOf, scrubForSummary, settleSummary, summaryPrompt, toRow, withoutHome, botHomeOf, parseBotFolders, writeUpBody, waitingText,
 } from './logic'
 
 test('parseCard and applyCardEdits update edited sections while preserving untouched ones', () => {
@@ -215,4 +215,37 @@ test('bots: a path inside a bot home names that bot, and folders are read defens
   const ok = parseBotFolders(JSON.stringify({ folders: [{ id: 'f1', name: ' Ops ', keys: ['local/b1', 'ssh:x/b2', 7] }, { id: 'f2', name: '', keys: ['local/b3'] }, null] }))
   assert.deepEqual(ok, { folders: [{ id: 'f1', name: 'Ops' }], folderOf: { b1: 'f1' } })
   for (const bad of ['', 'null', '{', '{"folders":3}']) assert.deepEqual(parseBotFolders(bad), { folders: [], folderOf: {} })
+})
+
+test('title recovery keeps company, location and topic without inventing a company from an address', () => {
+  const cases = [
+    ['North Wind: lease renewal', 'Pat replies on the renewal', 'Pat: lease renewal', 'North Wind: lease renewal'],
+    ['Sam: pricing', 'In the Acme email thread from Sam', '', 'Acme: pricing'],
+    ['Acme, invoice dispute', 'Reply from pat@acme.example', 'Pat: invoice dispute', 'Acme: invoice dispute'],
+    ['Sam, Riverside gate permit', 'Sam replies', 'Sam: permit', 'Riverside gate permit'],
+    ['Unit 27, access', 'Sam confirms', 'Access: keypad', 'Unit 27: access'],
+    ['Acme, Riverside contract', 'A reply from Acme', 'Acme: contract', 'Acme: contract'],
+    ['NorthWind, answer to our lease request', 'In the Northwind email thread', 'Pat: contact us', 'NorthWind: lease request'],
+    ['Pat: lease', 'Reply from pat@example.com', 'Pat: lease', 'Pat: lease'],
+    ['Acme: lease', 'Reply in the Acme thread', 'Acme: lease', 'Acme: lease'],
+    ['Acme — inspection date', '', '', 'Acme — inspection date'],
+    ['Reminder', '', 'Inspection deadline:', 'Inspection deadline'],
+    ['Ops Bot: Acme permit', '', '', 'Acme permit'],
+  ]
+  for (const [label, waitingFor, title, expected] of cases) {
+    assert.equal(watchTitle({ label, waitingFor, repo: 'Ops Bot' }, title ? { title, waiting: '', changed: '', onFire: [] } : undefined), expected)
+  }
+  const row = toRow({ id: '12345678', label: 'Sam: pricing', waiting_for: 'In the Acme email thread' }, null)!
+  assert.equal(display(row).title, 'Acme: pricing')
+  row.name = 'My exact title'
+  assert.equal(display(row).title, 'My exact title')
+})
+
+test('summary guidance prioritizes recognizable context for every source and keeps the contact in waiting', () => {
+  for (const source of ['gmail', 'slack', 'command', 'github']) {
+    const p = summaryPrompt({ ...SUMMARY_ROW, source, subject: source === 'gmail' ? 'Re: Contact us' : '' }, '', [])
+    assert.match(p, /Lead with the company/)
+    assert.match(p, /Name the contact here/)
+    assert.ok(!p.includes('title is the person'))
+  }
 })

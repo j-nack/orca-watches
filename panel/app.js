@@ -136,6 +136,8 @@
     settings: null,
     settingsLoading: false,
     settingsDirty: false,
+    recipientDraft: null,
+    recipientError: '',
     settingsRevision: 0,
     autoSaveTimer: null,
     autoSaveQueued: false,
@@ -367,7 +369,7 @@
 
   function displayOf(r) {
     const base = r.summary || {
-      title: clip((declutter(r.label).split(/(?<=[.;!?])\s|\s[—–-]\s/)[0] || r.label), 44),
+      title: r.fallbackTitle || clip(declutter(r.label) || r.label, 60),
       waiting: clip(declutter(r.waitingFor).split(/(?<=[.;!?])\s/)[0] || '', 110),
       onFire: String(r.onFire || '').split(/\s\/\s|\n+/).map(s => declutter(s.replace(/^[-*•\s]+/, ''))).filter(Boolean).slice(0, 4).map(s => clip(s, 64)),
       changed: '',
@@ -492,8 +494,8 @@
 
   /** The human sentence under a title: what it waits for, what changed, or how it ended. */
   function rowSubstance(r, d) {
-    if (r.bucket === 'waiting') return d.waiting || ''
-    if (r.bucket === 'changed') return d.changed || statusWord(r)
+    if (r.bucket === 'waiting') return d.waiting || r.waitingText || ''
+    if (r.bucket === 'changed') return r.needs || d.changed || statusWord(r)
     return d.changed || ''
   }
 
@@ -517,7 +519,7 @@
 
   function rowSearchText(r) {
     const d = displayOf(r)
-    return [r.label, r.name, d.title, d.waiting, d.changed, r.what, r.waitingFor, r.workspaceName, r.repo, r.id]
+    return [r.label, r.name, d.title, d.waiting, d.changed, r.needs, r.what, r.waitingFor, r.workspaceName, r.repo, r.id]
   }
 
   function whenStr(sec) {
@@ -763,12 +765,13 @@
   }
 
   const ALERT_LABELS = {
-    needed: ['Only when I’m needed', 'Silent while a chat handles it. You hear when no chat could take it, when the chat needs you, or when it stops without saying.'],
-    always: ['Every time', 'Every firing, on every channel set up below, your phone included.'],
-    message: ['Message only, never my phone', 'Every firing, by Slack or your custom command, or on the desktop if neither is set up.'],
-    quiet: ['Nothing, just show it here', 'No notice is sent. A watch that can no longer be read still alerts you.'],
+    needed: ['When needed', 'No texts. You hear if a chat needs you, stops without reporting, or can’t take the watch.'],
+    always: ['Text when it fires', 'For urgent watches only. Each firing also sends a text if you set up texts in Alerts. Follow-ups and reminders stay off your phone.'],
+    message: ['Always, no texts', 'Get a notice each time it fires by desktop, Slack or your custom command.'],
+    quiet: ['Panel only', 'No notice is sent. A watch that can no longer be read still alerts you.'],
   }
-  const alertOptions = current => Object.entries(ALERT_LABELS)
+  const alertOptions = (current, perWatch = false) => Object.entries(ALERT_LABELS)
+    .filter(([level]) => perWatch || level !== 'always')
     .map(([v, [label]]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${label}</option>`).join('')
 
   async function setAlert(id, level) {
@@ -875,6 +878,7 @@
     const hasErrors = Object.keys(state.fieldErrors || {}).length > 0
     if (hasErrors) return { cls: 'error', text: 'Not saved — fix highlighted field' }
     if (state.saveError) return { cls: 'error', text: 'Not saved — changes weren’t saved' }
+    if (state.recipientDraft != null && state.settingsTab === 'notifications') return { cls: 'dirty', text: 'Save the address to apply it' }
     if (state.busy === 'saveAll' || state.settingsDirty) return { cls: 'saving', text: 'Saving…' }
     return { cls: '', text: 'All changes saved' }
   }
@@ -913,6 +917,8 @@
     state.confirmStop = false
     state.note = null
     state.settingsTab = 'sources'
+    state.recipientDraft = null
+    state.recipientError = ''
     state.confirmLeave = false
     render()
   }
@@ -1214,12 +1220,12 @@
     render()
   }
 
-  async function sendTestAlert(channel) {
+  async function sendTestAlert(channel, approvedDraft) {
     if (!window.orca || !window.orca.plugin) return
     state.busy = `test:${channel}`
     render()
     try {
-      const draft = state.settings && state.settings.engineConfig ? { ...state.settings.engineConfig } : undefined
+      const draft = approvedDraft || { ...state.settings.engineConfig }
       const res = await window.orca.plugin.request('watches.testAlert', { channel, draft })
       state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
     } catch {
@@ -1575,10 +1581,13 @@
           <input type="checkbox" class="tool-checkbox" data-display-session-groups data-focus-key="display-session-groups" ${d.sessionGroups ? 'checked' : ''} />
           <span>Keep watches from the same bot or workspace together</span>
         </label>
-        ${d.density === 'compact' ? `<div class="muted text-xs">Compact shows one title line plus the selected metadata; the waiting / what-changed line is hidden.</div>` : ''}
         <div class="muted text-xs">Applies to Waiting, Changed, and Ended alike. Saved automatically and included in your settings backup.</div>
       </div>
     `
+  }
+
+  function alertUpdateNotice() {
+    return `<div class="callout warning">Your background watcher can still text you for routine updates. Reinstall it in Settings → Watcher to use per-watch texts. This replaces any local watcher code changes.</div>`
   }
 
   function renderListView() {
@@ -1612,7 +1621,7 @@
       const tone = statusTone(r)
       const iconHtml = broken ? uiIcon('warning', 14) : toolIconSvg(r.source, sourceName(r.source), 14)
       const substance = rowSubstance(r, d)
-      const showSubstance = display.density === 'comfortable' && display.fields.summaryLine && !!substance
+      const showSubstance = display.fields.summaryLine && !!substance
       const meta = rowMetaItems(r, state.now, shownUnder)
       const pinned = state.pinned.includes(r.id)
       return `<div class="watch-item ${pinned ? 'is-pinned' : ''} ${movable ? 'pinned-item' : ''}" role="listitem" ${movable ? `data-pin-item="${esc(r.id)}"` : ''}>
@@ -1805,6 +1814,7 @@
         </div>
       ` : ''}
 
+      ${b.needsAlertUpdate ? alertUpdateNotice() : ''}
       ${b.error ? `<div class="callout warning">${esc(b.error)}</div>` : ''}
 
       ${state.showHidden ? listHtml : `
@@ -2007,12 +2017,12 @@
       ${r.alert && r.bucket !== 'ended' ? `
         <div>
           <label class="section-heading" for="watch-alert">How it tells you</label>
-          ${r.silent ? `<div>Nothing is sent. This is an agent’s own watch.</div>` : `
+          ${state.board.needsAlertUpdate ? alertUpdateNotice() : r.silent ? `<div>Nothing is sent. This is an agent’s own watch.</div>` : `
             <select class="select" id="watch-alert" data-focus-key="watch-alert" ${state.busy ? 'disabled' : ''}>
-              <option value="default" ${r.alertOwn ? '' : 'selected'}>Usual${r.alertOwn ? ' level from Settings' : `: ${ALERT_LABELS[r.alert][0]}`}</option>
-              ${alertOptions(r.alertOwn ? r.alert : '')}
+              <option value="default" ${r.alertOwn ? '' : 'selected'}>Use my default</option>
+              ${alertOptions(r.alertOwn ? r.alert : '', true)}
             </select>
-            <div class="muted text-xs" style="margin-top:4px;">${ALERT_LABELS[r.alert][1]}</div>
+            <div class="muted text-xs" style="margin-top:4px;">${r.alertOwn ? '' : `<strong>${ALERT_LABELS[r.alert][0]}.</strong> `}${ALERT_LABELS[r.alert][1]}</div>
           `}
         </div>
       ` : ''}
@@ -2475,7 +2485,7 @@
         <summary>
           <span>${esc(title)}</span>
           <span class="row" style="gap:6px;">
-            <span class="badge ${badgeClass}" style="height:19px;font-size:11px;">${esc(badge)}</span>
+            <span class="badge ${badgeClass}" style="height:19px;font-size:12px;">${esc(badge)}</span>
             <span class="drawer-chevron">${uiIcon('chevron-down', 13)}</span>
           </span>
         </summary>
@@ -2486,7 +2496,99 @@
     `
   }
 
+  function iMessageAddress(raw) {
+    const value = String(raw || '').trim()
+    const number = value.replace(/[ ().-]/g, '')
+    if (/^\+[1-9]\d{6,14}$/.test(number)) return number
+    return /^[^\s@<>]+@[^\s@<>.]+(?:\.[^\s@<>.]+)+$/.test(value) ? value : ''
+  }
+
+  function textSetup(st) {
+    const e = st.engineConfig
+    const script = st.daemon?.homeDir + '/bin/imessage.applescript'
+    const phone = parseCommandArray(e.phoneCmd).argv || []
+    const notify = parseCommandArray(e.notifyCmd).argv || []
+    // Older installs used the fallback command for iMessage. Leave it intact.
+    const legacy = notify.length > 0 && (JSON.stringify(phone) === JSON.stringify(notify) ||
+      notify.some(arg => /imessage|(?:^|[^a-z])(?:sms|quo|text|twilio|phone)(?:[^a-z]|$)/i.test(arg.split('/').pop())))
+    const address = phone.length === 3 && phone[0] === '/usr/bin/osascript' && phone[1] === script ? phone[2] : ''
+    return { script, legacy, address }
+  }
+
+  function renderTextSetup(st) {
+    const e = st.engineConfig
+    const { legacy, address } = textSetup(st)
+    const custom = !!e.phoneCmd && !address
+    const editing = state.recipientDraft != null
+    const busy = state.busy ? 'disabled' : ''
+    const test = channel => `<button type="button" class="btn btn-sm" data-test-alert="${channel}" data-focus-key="test-${channel}" ${busy}>Review test</button>`
+    let body = ''
+    if ((legacy && !address) || custom) {
+      body = `<div>${legacy && !e.phoneCmd ? 'Your existing messaging script is reserved for watches you choose.' : 'Text delivery uses your custom setup.'} Manage it under Advanced alerts.</div>`
+    } else if (address && !editing) {
+      body = `<div class="stack-sm"><strong>iMessage to ${esc(address)}</strong>
+        <div class="row">${test('phone')}
+          <button class="btn btn-sm" data-action="edit-imessage" ${busy}>Change</button>
+          ${legacy ? '' : `<button class="btn btn-sm btn-ghost" data-action="remove-imessage" ${busy}>Turn off</button>`}
+        </div>
+        ${legacy ? '<div>Another text service is saved. Clear it in Advanced alerts before turning off iMessage.</div>' : ''}
+      </div>`
+    } else if (!st.daemon?.installed || !st.daemon?.homeDir) {
+      body = '<div>Install the background watcher in Settings → Watcher to use iMessage.</div>'
+    } else {
+      body = `<div class="stack-sm">
+        <label for="imessage-recipient"><strong>iMessage number or email</strong></label>
+        <input class="input" id="imessage-recipient" autocomplete="off" spellcheck="false" aria-describedby="imessage-help imessage-error" value="${esc(state.recipientDraft || '')}" />
+        <div id="imessage-help" class="muted">Include the country code, like +1 202 555 0100, or use your Apple Account email. Sign in to Messages on this Mac.</div>
+        ${state.recipientError ? `<div id="imessage-error" role="alert" class="field-error">${esc(state.recipientError)}</div>` : ''}
+        <div class="row">
+          <button class="btn btn-sm btn-primary" data-action="save-imessage" ${busy}>Save address</button>
+          ${editing ? '<button class="btn btn-sm" data-action="cancel-imessage">Cancel</button>' : ''}
+        </div>
+        <div class="muted">${address ? 'Your current address stays active until you save.' : 'Saving sends nothing. You can review a test next.'}</div>
+      </div>`
+    }
+    const badge = address ? 'iMessage' : legacy || custom ? 'Custom' : 'Off'
+    const setup = renderNotificationDrawer('phone', 'Text messages', badge, badge === 'Off' ? 'badge-muted' : 'badge-success', `
+      <div>Only urgent watches you choose can text you. Open a watch and select <strong>Text when it fires</strong> under How it tells you.</div>
+      ${body}`)
+    const command = (key, title, channel) => `<div class="stack-sm">
+      <label class="field-label" for="eng-${channel}-cmd">${title}</label>
+      <input class="input mono" id="eng-${channel}-cmd" placeholder='["/path/to/script"]' value="${esc(e[key])}" />
+      ${fieldError(key)}
+      ${e[key] ? `<div>${test(channel)}</div>` : ''}
+    </div>`
+    return setup + renderNotificationDrawer('advanced-alerts', 'Advanced alerts', custom || e.notifyCmd ? 'Custom' : 'Optional', 'badge-muted', `
+      <div>Use a script only for a custom service. Each command takes a JSON array and receives the notice as its last argument. Clear a field to remove it.</div>
+      ${address || editing ? '<div>Turn off iMessage or cancel editing before setting a custom text service.</div>' :
+        legacy && !e.phoneCmd ? '' : command('phoneCmd', 'Text service for urgent watches', 'phone')}
+      ${legacy ? '<div>This existing script is treated as a text service. It only runs for opted-in watches when there is no other text service.</div>' : ''}
+      ${command('notifyCmd', legacy ? 'Existing text service' : 'Non-text fallback when Slack is unavailable', 'notify')}
+    `)
+  }
+
+  function reviewTest(channel, target) {
+    const draft = { ...state.settings.engineConfig }
+    const raw = channel === 'phone' ? draft.phoneCmd : draft.notifyCmd
+    const argv = parseCommandArray(raw).argv
+    if (!argv?.[0]) {
+      state.fieldErrors = validateSettingsDraft()
+      render()
+      return
+    }
+    const address = channel === 'phone' && textSetup(state.settings).address
+    state.confirmReturnKey = focusKeyOf(target)
+    state.confirmAction = {
+      kind: 'test-alert', channel, draft, title: 'Send a real test?',
+      body: address ? `Messages on this Mac will send one test to ${address}. macOS may ask for permission.` :
+        `This runs ${argv[0]} with the current settings. The script controls who receives the test. Check its destination before sending.`,
+      confirmLabel: 'Send test',
+    }
+    render()
+  }
+
   function renderNotificationsTab(st) {
+    if (state.board.needsAlertUpdate) return alertUpdateNotice()
     const e = st.engineConfig
     if (!e) return `<div class="muted text-xs">Engine configuration is not available.</div>`
     return `
@@ -2501,7 +2603,7 @@
           <select class="select" id="eng-alert-default" data-focus-key="eng-alert-default">
             ${alertOptions(e.alertDefault || 'needed')}
           </select>
-          <div class="muted text-xs" style="margin-top:4px;">${ALERT_LABELS[e.alertDefault || 'needed'][1]} An agent can suggest a different level for one watch, and you can change it on that watch.</div>
+          <div class="muted text-xs" style="margin-top:4px;">${ALERT_LABELS[e.alertDefault || 'needed'][1]} Set up texts below, then choose “Text when it fires” on individual watches.</div>
         </div>
 
         <div class="row-between card-box" style="padding:8px 10px;">
@@ -2532,25 +2634,7 @@
           </div>
         `)}
 
-        ${renderNotificationDrawer('phone', 'Phone / SMS / custom alert channel', e.phoneCmd || e.notifyCmd ? 'Configured' : 'Optional', e.phoneCmd || e.notifyCmd ? 'badge-success' : 'badge-muted', `
-          <div class="muted text-xs">Route alerts to Quo, iMessage, Pushover, Discord, or any script. Pass a JSON command array — the alert message is added as the last argument. Test runs the command currently shown above, even before you save.</div>
-          <div>
-            <div class="row-between">
-              <label class="field-label" for="eng-phone-cmd">Phone / messaging command</label>
-              <button type="button" class="btn btn-sm btn-ghost" style="height:20px;padding:0 6px;" data-test-alert="phone" ${state.busy ? 'disabled' : ''}>Test</button>
-            </div>
-            <input class="input mono" id="eng-phone-cmd" placeholder='["/path/to/quo-or-imessage-script"]' value="${esc(e.phoneCmd)}" />
-            ${fieldError('phoneCmd')}
-          </div>
-          <div>
-            <div class="row-between">
-              <label class="field-label" for="eng-notify-cmd">Custom alert command (replaces Slack)</label>
-              <button type="button" class="btn btn-sm btn-ghost" style="height:20px;padding:0 6px;" data-test-alert="notify" ${state.busy ? 'disabled' : ''}>Test</button>
-            </div>
-            <input class="input mono" id="eng-notify-cmd" placeholder='["/path/to/webhook-script"]' value="${esc(e.notifyCmd)}" />
-            ${fieldError('notifyCmd')}
-          </div>
-        `)}
+        ${renderTextSetup(st)}
 
         ${renderNotificationDrawer('health', "Dead-man's-switch heartbeat", e.healthPingUrl ? 'Active' : 'Optional', e.healthPingUrl ? 'badge-success' : 'badge-muted', `
           <div class="muted text-xs">Optional: paste a Healthchecks.io (or similar) ping URL to be emailed if the 5-minute background watcher ever stops running.</div>
@@ -3115,7 +3199,8 @@
 
     const testAlertChan = target.getAttribute('data-test-alert')
     if (testAlertChan) {
-      void sendTestAlert(testAlertChan)
+      if (testAlertChan === 'phone' || testAlertChan === 'notify') reviewTest(testAlertChan, target)
+      else void sendTestAlert(testAlertChan)
       return
     }
 
@@ -3170,6 +3255,36 @@
       case 'toggle-filters': state.showFilters = !state.showFilters; if (state.showFilters) state.showDisplayMenu = false; render(); break
       case 'toggle-display-menu': state.showDisplayMenu = !state.showDisplayMenu; if (state.showDisplayMenu) state.showFilters = false; render(); break
       case 'reset-display-menu': saveListDisplay(null); break
+      case 'edit-imessage':
+        state.recipientDraft = textSetup(state.settings).address
+        state.pendingFocusKey = '#imessage-recipient'
+        render()
+        break
+      case 'cancel-imessage':
+        state.recipientDraft = null
+        state.recipientError = ''
+        render()
+        break
+      case 'save-imessage':
+      case 'remove-imessage': {
+        const { script, legacy, address } = textSetup(state.settings)
+        const cfg = state.settings.engineConfig
+        if ((legacy && (!address || action === 'remove-imessage')) || (cfg.phoneCmd && !address)) break
+        const remove = action === 'remove-imessage'
+        const recipient = iMessageAddress(state.recipientDraft)
+        if (!remove && !recipient) {
+          state.recipientError = 'Enter a number with + and country code, or a complete email address.'
+          state.pendingFocusKey = '#imessage-recipient'
+          render()
+          break
+        }
+        cfg.phoneCmd = remove ? '' : JSON.stringify(['/usr/bin/osascript', script, recipient])
+        state.recipientDraft = null
+        state.recipientError = ''
+        markSettingsDirty({ immediate: true })
+        render()
+        break
+      }
       case 'open-add-inbox': state.mail.open = true; render(); break
       case 'cancel-add-inbox': state.mail = { open: false, address: '', via: 'imap', host: '', secret: '', accounts: [] }; render(); break
       case 'submit-add-inbox': void addInbox(); break
@@ -3236,7 +3351,9 @@
         state.confirmAction = null
         state.confirmReturnKey = ''
         if (!pending) break
-        if (pending.kind === 'remove-inbox') {
+        if (pending.kind === 'test-alert') {
+          void sendTestAlert(pending.channel, pending.draft)
+        } else if (pending.kind === 'remove-inbox') {
           void settingsRequest('mail', 'watches.removeMailbox', { address: pending.id }, 'Could not remove that inbox.')
         } else if (pending.kind === 'remove-connector') {
           void removeConnector(pending.id)
@@ -3412,6 +3529,13 @@
       if (state.settings.engineConfig) {
         if (el.id === 'eng-slack-user') { state.settings.engineConfig.slackDmUser = el.value; touched = true }
         if (el.id === 'eng-alerts-ch') { state.settings.engineConfig.alertsChannel = el.value; touched = true }
+        if (el.id === 'imessage-recipient') {
+          state.recipientDraft = el.value
+          state.recipientError = ''
+          document.getElementById('imessage-error')?.remove()
+          refreshSaveBar()
+          return
+        }
         if (el.id === 'eng-phone-cmd') { state.settings.engineConfig.phoneCmd = el.value; delete state.fieldErrors.phoneCmd; clearFieldErrorDom('phoneCmd'); touched = true }
         if (el.id === 'eng-notify-cmd') { state.settings.engineConfig.notifyCmd = el.value; delete state.fieldErrors.notifyCmd; clearFieldErrorDom('notifyCmd'); touched = true }
         if (el.id === 'eng-health-url') { state.settings.engineConfig.healthPingUrl = el.value; touched = true }

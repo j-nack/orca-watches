@@ -13,7 +13,7 @@ import type {
   AlertAndEngineConfig, BackupModelId, Board, DaemonStatus, ModelOption, Outcome, SessionTarget, StatusBarFormat, StatusBarToneMode, SummaryModelId, ToolSubItem, WatchRow, WatchSettingsState, WatchToolItem,
 } from './protocol'
 import {
-  abbreviate, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
+  abbreviate, watchTitle, settleSummary, writeUpBody, classifyAndSortModels, clip, display, isAggregatorName, matchBuiltinForMcp, parseComposioInboxes, parseSetupStatus,
   renameGuide, type AgentModelsInput, type RenameExample, cardProblems, counts, firstLine, hashText, ID, matchWorkspace,
   parseAbbreviations, parseSummary, repoOf, revisePrompt, summaryPrompt, SUMMARY_VERSION, toRow, waitingText,
   type Summary, type Workspace,
@@ -184,7 +184,8 @@ async function botId(home: string): Promise<string> {
 
 async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
   try {
-    const [items, wss] = await Promise.all([listed(orca), workspaces(orca)])
+    // The watcher lives outside the plugin and may still send routine texts after an upgrade.
+    const [items, wss, engine] = await Promise.all([listed(orca), workspaces(orca), deps.readText(script())])
     const next = new Map<string, { card: string; pickup: string }>()
     const rows: WatchRow[] = []
     for (const item of items) {
@@ -206,7 +207,8 @@ async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
       next.set(row.id, { card: String(item.card ?? ''), pickup })
       const s = sums[row.id]
       // An older summary is better than none while the new one is made.
-      row.summary = s?.s ? shorten(s.s) : null
+      row.fallbackTitle = abbreviate(watchTitle(row), pairs)
+      row.summary = s?.s ? shorten(row, s.s) : null
       if (!s?.s && s?.err) row.summaryError = s.err
       row.name = names[row.id] ?? ''
       rows.push(row)
@@ -216,6 +218,7 @@ async function build(orca: OrcaWorkerApi, fresh = false): Promise<Board> {
     for (const r of rows) r.botFolder = filed.folderOf[r.bot] ?? ''
     return {
       rows,
+      needsAlertUpdate: !!engine && !engine.includes('def custom_is_phone('),
       repos: allRepos(wss, rows),
       botFolders: filed.folders,
       iconOverrides: { ...iconOverrides },
@@ -276,7 +279,7 @@ async function refresh(orca: OrcaWorkerApi, force = false, fresh = false): Promi
   const b = await build(orca, fresh)
   if (gen !== generation) return last
   if (!b.error) last = b
-  const json = JSON.stringify({ rows: b.rows, botFolders: b.botFolders, error: b.error })
+  const json = JSON.stringify({ rows: b.rows, botFolders: b.botFolders, error: b.error, needsAlertUpdate: b.needsAlertUpdate })
   if (force || json !== lastJson) {
     lastJson = json
     orca.panels.post('watches.changed', b)
@@ -510,9 +513,9 @@ async function sourceHash(r: WatchRow, pickupPath: string): Promise<string> {
   return hashText([SUMMARY_VERSION, fired ? 'fired' : '', r.label, r.waitingFor, r.onFire, pickup, changes, JSON.stringify(pairs), await ownerName(), await recordedSubject(r.id)].join('\u0001'))
 }
 
-function shorten(s: Summary): Summary {
+function shorten(row: WatchRow, s: Summary): Summary {
   const a = (t: string) => abbreviate(t, pairs)
-  return { title: a(s.title), waiting: a(s.waiting), onFire: s.onFire.map(a), changed: a(s.changed), ...(s.by ? { by: s.by } : {}) }
+  return { title: a(watchTitle(row, s)), waiting: a(s.waiting), onFire: s.onFire.map(a), changed: a(s.changed), ...(s.by ? { by: s.by } : {}) }
 }
 
 function allRepos(wss: Workspace[], rows: WatchRow[]): string[] {
@@ -741,7 +744,7 @@ async function summarizeMissing(orca: OrcaWorkerApi): Promise<void> {
         changed = true
         const row = last.rows.find(x => x.id === r.id)
         const s = sums[r.id].s
-        if (row && s) { row.summary = shorten(s); delete row.summaryError }
+        if (row && s) { row.summary = shorten(row, s); delete row.summaryError }
         orca.panels.post('watches.changed', last)
       } else if (gen !== generation || (await summarizerChain(orca, '')).length === 0) break // off, stopped, or no command
       else {
@@ -1439,7 +1442,7 @@ async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daem
   const asCmd = (v: unknown) => (Array.isArray(v) ? JSON.stringify(v) : typeof v === 'string' ? v : '')
 
   const engineConfig: AlertAndEngineConfig = {
-    alertDefault: alertLevel(cfg.alert_default) ?? 'needed',
+    alertDefault: cfg.alert_default === 'always' ? 'message' : alertLevel(cfg.alert_default) ?? 'needed',
     macosNotify: cfg.macos_notify !== false,
     slackBotSaved: savedKeys.has('ALERT_BOT_TOKEN'),
     slackReadSaved: savedKeys.has('WATCH_SLACK_READ_TOKEN'),
@@ -1932,7 +1935,7 @@ async function saveEngineConfig(patch: Partial<AlertAndEngineConfig>): Promise<O
     } catch { /* ignore */ }
   }
 
-  if (alertLevel(patch.alertDefault)) cfg.alert_default = patch.alertDefault
+  if (alertLevel(patch.alertDefault)) cfg.alert_default = patch.alertDefault === 'always' ? 'message' : patch.alertDefault
   if (typeof patch.macosNotify === 'boolean') cfg.macos_notify = patch.macosNotify
   if (typeof patch.orcaWake === 'boolean') cfg.orca_wake = patch.orcaWake
   if (typeof patch.slackDmUser === 'string') {

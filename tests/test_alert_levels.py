@@ -50,7 +50,7 @@ class AlertLevelTests(base.ChatWakeTests):
 
     # ---- which level applies
     def test_the_watch_beats_the_setting_and_a_bad_value_is_the_default(self):
-        for own, usual, want in ((None, None, "needed"), (None, "always", "always"), ("quiet", "always", "quiet"),
+        for own, usual, want in ((None, None, "needed"), (None, "always", "message"), ("quiet", "always", "quiet"),
                                  ("loud", "message", "message"), (None, "loud", "needed"), (None, 7, "needed")):
             with self.subTest(own=own, usual=usual):
                 self.config(**({"alert_default": usual} if usual is not None else {}))
@@ -73,11 +73,87 @@ class AlertLevelTests(base.ChatWakeTests):
                 self.assertEqual(len(dms), notices)
                 self.assertNotIn("await_report", w)
 
-    def test_message_level_never_texts_a_phone(self):
-        for level, phone in (("needed", True), ("always", True), ("message", False)):
-            with self.subTest(level=level), patch.object(watch, "slack_dm", return_value={"ts": "1"}) as dm:
-                watch.tell_owner(dict(self.record, alert=level), watch.slack_dm, "x")
-                self.assertEqual(dm.call_args.kwargs["phone"], phone)
+    def test_only_an_explicit_firing_can_text(self):
+        for level in ("needed", "always", "message", "quiet", None):
+            for firing in (True, False):
+                with self.subTest(level=level, firing=firing), patch.object(watch, "slack_dm", return_value={"ts": "1"}) as dm:
+                    self.config(alert_default="always")
+                    watch.tell_owner(dict(self.record, alert=level), watch.slack_dm, "x", firing=firing)
+                    if level == "quiet":
+                        dm.assert_not_called()
+                    else:
+                        self.assertEqual(dm.call_args.kwargs["phone"], level == "always" and firing)
+                    dm.reset_mock()
+                    watch.tell_owner(dict(self.record, pickup="none", alert=level), watch.slack_dm, "x", firing=firing)
+                    dm.assert_not_called()
+
+    def test_legacy_phone_fallback_cannot_bypass_opt_in_or_double_text(self):
+        for argv in (["/fake/notify-imessage.sh"], ["/usr/bin/osascript", "/fake/imessage.applescript"],
+                     ["/fake/send-sms"], ["/fake/quo.sh"], ["/fake/discord"]):
+            for configured in (True, False):
+                with self.subTest(argv=argv, configured=configured), \
+                        patch.object(watch, "phone_send", return_value=True) as phone, \
+                        patch.object(watch, "notify_cmd", return_value={"ts": "custom"}) as custom, \
+                        patch.object(watch, "desktop_send", return_value=True), \
+                        patch.object(watch, "alert_bot_token", return_value=""), \
+                        patch.object(watch.S, "read_env_value", return_value=""):
+                    self.config(phone_cmd=["/fake/text"] if configured else [], notify_cmd=argv)
+                    nonphone = argv == ["/fake/discord"]
+                    watch.slack_dm("ordinary")
+                    watch.slack_alert("read failure")
+                    self.assertEqual(custom.call_count, 2 if nonphone else 0)
+                    phone.assert_not_called()
+                    watch.slack_dm("change", phone=True)
+                    self.assertEqual(custom.call_count, 3 if nonphone else int(not configured))
+                    self.assertEqual(phone.call_count, int(configured))
+
+    def test_duplicate_custom_command_is_a_phone_route(self):
+        self.assertTrue(watch.custom_is_phone({"notify_cmd": ["/fake/send"], "phone_cmd": ["/fake/send"]}))
+
+    def test_waiter_notify_only_texts_once_on_delivery(self):
+        args = type("A", (), dict(id=self.record["id"], happened="test", did="test", waiting="", where=""))()
+        for status in ("open", "delivered", "expired", "picked_up"):
+            with self.subTest(status=status), patch.object(watch, "slack_dm", return_value={"ts": "1"}) as dm, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                watch.save(dict(self.record, status=status, alert="always"))
+                self.assertEqual(watch.cmd_notify(args), 0)
+                self.assertEqual(watch.cmd_notify(args), 0)
+                self.assertEqual([c.kwargs["phone"] for c in dm.call_args_list], [status == "delivered", False])
+
+    def test_pickup_texts_only_on_change_and_reports_do_not_repeat_it(self):
+        args = type("A", (), dict(id=self.record["id"]))()
+        for awake in (False, True):
+            for ending in (False, True):
+                with self.subTest(awake=awake, ending=ending), patch.object(watch, "slack_dm", return_value={"ts": "1"}) as dm, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.set_orca(places=IDLE if awake else [])
+                    watch.save(dict(self.record, alert="always", ending=ending))
+                    watch.cmd_pickup(args, runner=lambda w: (True, "summary"))
+                    self.assertEqual([c.kwargs["phone"] for c in dm.call_args_list], [not ending])
+                    if awake:
+                        dm.reset_mock()
+                        dm.side_effect = [RuntimeError("offline"), {"ts": "1"}]
+                        for expected in (False, True):
+                            w = self.rec()
+                            self.assertEqual(watch.tell_or_keep(w, dm, w["await_report"], "review"), expected)
+                        self.assertEqual([c.kwargs["phone"] for c in dm.call_args_list], [False, False])
+
+    def test_agent_uses_the_watcher_for_delivery(self):
+        for level in watch.ALERT_LEVELS:
+            lines = watch.tell_lines(dict(self.record, alert=level), "", ["notify"])
+            self.assertNotIn("PushNotification", " ".join(lines))
+            self.assertEqual("notify" in lines, level != "quiet")
+
+    def test_one_hundred_default_notices_never_text(self):
+        self.config(phone_cmd=["/fake/sms"])
+        with patch.object(watch, "phone_send", return_value=True) as phone, \
+                patch.object(watch, "desktop_send", return_value=True) as desktop, \
+                patch.object(watch, "alert_bot_token", return_value=""), \
+                patch.object(watch.S, "read_env_value", return_value=""):
+            for n in range(100):
+                watch.tell_owner(dict(self.record, id=str(n)), watch.slack_dm, "Action required")
+            self.assertEqual(desktop.call_count, 100)
+            self.assertEqual(phone.call_count, 0)
 
     # ---- the report
     def test_handled_sends_nothing_then_or_later(self):

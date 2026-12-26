@@ -1324,3 +1324,33 @@ test('bots: a watch started in a bot home carries its bot and sidebar folder; wi
     await w.deactivate()
   }
 })
+
+test('cached summaries lead with the company from the thread, keeping the topic', async () => {
+  fakeMachine()
+  const old = { title: 'Sam: invoice corrections', waiting: 'Any reply in the NorthWind email thread from Sam.', onFire: [], changed: '' }
+  const w = await mountWorker(main, { host: sumHost({ summarizer: 'off' }, { summaries: { a1b2c3d4: { h: 'old-hash', s: old } } }) })
+  const b = await w.request('watches.list', { fresh: true })
+  assert.equal(b.rows[0].summary?.title, 'NorthWind: invoice corrections')
+  await w.deactivate()
+})
+
+test('old global phone preference keeps notice frequency without enabling texts', async () => {
+  const path = '/home/test/.claude/watch/config.json'
+  const machine = fakeMachine({ [path]: JSON.stringify({ alert_default: 'always' }) })
+  const w = await mountWorker(main, { host: host() })
+  assert.equal((await w.request('watches.getSettings')).engineConfig.alertDefault, 'message')
+  await w.request('watches.saveEngineConfig', { alertDefault: 'always' })
+  assert.equal(JSON.parse(machine.written[path]).alert_default, 'message')
+  await w.deactivate()
+})
+
+test('a panel update detects a stale background watcher until the engine is updated', async () => {
+  const path = '/home/test/.claude/watch/bin/watch.py'
+  const files = { [path]: 'def tell_owner(w, dm, text): pass' }
+  fakeMachine(files)
+  const w = await mountWorker(main, { host: host() })
+  assert.equal((await w.request('watches.list', { fresh: true })).needsAlertUpdate, true)
+  files[path] = 'def custom_is_phone(cfg): pass'
+  assert.equal((await w.request('watches.list', { fresh: true })).needsAlertUpdate, false)
+  await w.deactivate()
+})

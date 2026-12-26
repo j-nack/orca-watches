@@ -20,11 +20,11 @@ __mem.pinned = ['v4', 'v1']
 const ex = (id, repo, source, min, days, title, waiting, o = {}) => row(id, { repo, bot: / Bot$/.test(repo) ? repo : '', botFolder: / Bot$/.test(repo) ? 'f-ops' : '', source, workspaceId: 'w-' + repo, workspaceName: repo, lastChecked: now - min * 60, expires: now + days * 86400 + 3600,
   sessionIds: ['s-' + id], summary: { title, waiting, onFire: [], changed: '' }, ...o })
 rows.splice(0, rows.length,
-  ex('v1', 'Studio Bot', 'gmail', 2, 8, 'Sam at Gate Co: repair quote', 'Sam to confirm the gate repair price and install date', { sessionIds: ['s-one'],
+  ex('v1', 'Studio Bot', 'gmail', 2, 8, 'Gate Co: front gate repair quote', 'Sam to confirm the gate repair price and install date', { sessionIds: ['s-one'],
     waitingText: 'Sam at Gate Co confirms the repair price for the front gate, and gives an install date before the end of the month.',
     waitingFor: 'Sam at Gate Co to confirm the repair price and an install date', onFire: 'Read the reply / Compare it with the budget / Draft an answer for approval' }),
-  ex('v2', 'Studio Bot', 'clickup', 3, 7, 'Alex: landing page sign-off', 'Alex to approve the new hero copy and photos', { sessionIds: ['s-one'] }),
-  ex('v3', 'Studio Bot', 'slack', 4, 6, 'Maya: Figma handoff', 'Maya to post the final Figma link in #design'),
+  ex('v2', 'Studio Bot', 'clickup', 3, 7, 'Riverside: landing page sign-off', 'Alex to approve the new hero copy and photos', { sessionIds: ['s-one'] }),
+  ex('v3', 'Studio Bot', 'slack', 4, 6, 'Riverside: Figma handoff', 'Maya to post the final Figma link in #design'),
   ex('v4', 'web-app', 'github', 2, 5, 'PR 482: review and checks', 'A review on the sign-in change, or a failed check'),
   ex('v5', 'web-app', 'command', 1, 2, 'Staging build: result', 'The staging build to finish and report its result'),
   ex('v6', 'Finance Bot', 'sheets', 4, 4, 'Budget sheet: updated totals', 'The totals row in the budget to change'),
@@ -56,7 +56,7 @@ const settings = tab => [click('[data-action="open-settings"]'), click(`[data-se
 const shots = {
   'watches-list': [],
   'watches-detail': [click('[data-open-id="v1"]'), "document.querySelectorAll('details.drawer')[1].open = true"],
-  'watches-alerts': settings('notifications'),
+  'watches-alerts': [...settings('notifications'), click('[data-drawer="phone"] summary')],
   'watches-settings': settings('sources'),
 }
 

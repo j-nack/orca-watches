@@ -454,10 +454,6 @@ button:disabled {
 }
 
 .watch-row-summary {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
   font-size: 12px;
   line-height: 1.4;
   color: var(--w-fg);
@@ -499,14 +495,11 @@ button:disabled {
   margin-top: 1px;
 }
 
-/* Compact density: two dense lines, metadata clipped on one line by design */
+/* Compact density: tighter spacing, metadata on one line */
 .watch-row.density-compact {
   align-items: center;
   padding-top: 7px;
   padding-bottom: 7px;
-}
-.watch-row.density-compact .watch-row-title {
-  -webkit-line-clamp: 1;
 }
 .watch-row.density-compact .watch-row-meta {
   display: block;
@@ -1543,7 +1536,7 @@ html, body {
   line-height: 1.3;
 }
 .watch-row-summary {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.35;
 }
 .watch-row-meta {
@@ -2114,5 +2107,13 @@ details.drawer summary > span.row {
 }
 
 .waiting-text {
+  overflow-wrap: anywhere;
+}
+
+.drawer:is([data-drawer="phone"], [data-drawer="advanced-alerts"]) .drawer-body,
+.drawer:is([data-drawer="phone"], [data-drawer="advanced-alerts"]) :is(.btn, .field-label, .field-error),
+.confirm-sheet .modal-body > div {
+  font-size: 12px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }

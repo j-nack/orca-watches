@@ -496,16 +496,11 @@ def tell_lines(w, first, rest):
     """How the session that is awake tells the person, by the watch's alert level. first = the line's lead-in
     ("  5. "), rest = the notify command lines."""
     level = alert_level(w)
-    if level == "quiet":
-        return [first + "This watch is set to quiet: say it in this session and send nothing."]
-    if level == "message":
-        return [first + "Tell the person with one message (no phone push): run:", *rest]
-    head = ("Only if the person must do something now, tell them on their phone. If your tools include PushNotification,"
-            if level == "needed" else "Tell the person on their phone. If your tools include PushNotification,")
-    return [first + head,
-            "     call it with one line under 200 characters, no markdown: \"<label>: <what happened>. Next: <the one step you suggest>\".",
-            "     If it comes back \"Not sent\" because this terminal is active, the person is here: stop there.",
-            "     If it comes back \"Not sent\" for any other reason, or you have no such tool, run:", *rest]
+    if level == "quiet" or silent(w):
+        return [first + "Say it in this session and send nothing."]
+    when = "Only if the person must act, use" if level == "needed" else "Use"
+    return [first + when + " the watcher's notice command once. Do not send a separate text or push.",
+            *rest]
 
 
 def give_up_text(card):
@@ -652,7 +647,16 @@ def cmd_notify(a, dm=None):
     text = dm_text(label, a.happened, a.did, a.waiting or "nothing",
                    a.where or f'Open the Claude session "{label}".', getattr(a, "next", "") or "")
     try:
-        tell_owner(w, dm, text)
+        # A waiter closes a real change as delivered. Follow-ups leave the watch open,
+        # and the last day closes it as expired. A retry must not text again if Slack failed.
+        with watch_lock(a.id):
+            w = load(a.id)
+            firing = (w.get("status") == "delivered" and w.get("alert") == "always"
+                      and not w.get("phone_attempted"))
+            if firing:
+                w["phone_attempted"] = now()
+                save(w)
+        tell_owner(w, dm, text, firing=firing)
     except NoAlertKey:
         print(no_notice_line(w.get("pickup_file") or "this session"))
         return 0
@@ -798,9 +802,8 @@ def host_session():
 # How loudly a watch tells the person. The setting "alert_default" in config.json holds the usual level;
 # `start --alert` (or `alert <id> <level>` later) overrides it for one watch. Which channels exist (desktop,
 # phone command, Slack or a custom command) is always the settings' business, never the agent's.
-#   needed   nothing while an Orca chat handles it; every channel when no chat took it, or the chat says it
-#            needs the person, or the chat stopped without saying either way
-#   always   every channel, every time
+#   needed   no texts. Tell the person if no chat took it, the chat needs them or it stopped without saying.
+#   always   a single watch opts into a phone notice at the time of a change only
 #   message  Slack or the custom command (desktop when neither is set), never the phone
 #   quiet    nothing is sent; the change shows in the Watches panel
 # A watch that cannot be read is not a firing: that alert goes out at every level.
@@ -812,26 +815,29 @@ def alert_level(w):
     if own in ALERT_LEVELS:
         return own
     usual = config().get("alert_default")
+    # Older installs allowed "always" as the default. Keep the frequency without opting every watch into texts.
+    if usual == "always":
+        return "message"
     return usual if usual in ALERT_LEVELS else "needed"
 
 
 def alert_line(w):
     """The line `start` prints, so the agent can repeat to the person how they will hear."""
-    says = {"needed": "you are told only if no chat picks it up, or the chat needs you",
-            "always": "you are told every time it fires", "message": "a message only, never your phone",
+    says = {"needed": "only when needed, no texts",
+            "always": "text on change if a phone service is configured", "message": "a message only, never your phone",
             "quiet": "nothing is sent; it shows in the Watches panel"}[alert_level(w)]
     return f"alert: {alert_level(w)} ({says}){'' if w.get('alert') in ALERT_LEVELS else ', the usual level from Settings'}"
 
 
-def tell_owner(w, dm, text):
+def tell_owner(w, dm, text, *, firing=False):
     """One notice to the person at this watch's level. {} when the level is quiet (nothing is sent)."""
     level = alert_level(w)
-    if level == "quiet":
-        log(f"watch {w['id']}: alert level quiet, nothing sent")
+    if level == "quiet" or silent(w):
+        log(f"watch {w['id']}: quiet or silent watch, nothing sent")
         return {}
     ch = config().get("slack_dm_user") or None
     if dm is slack_dm:
-        return slack_dm(text, channel=ch, phone=level != "message") or {}
+        return slack_dm(text, channel=ch, phone=firing and w.get("alert") == "always") or {}
     return dm(text, channel=ch) or {}
 
 
@@ -912,7 +918,7 @@ def cmd_start(a):
                  if a.pickup == "none"
                  else " and runs the fire command." if fire
                  else " and tells the next session in this folder." if alert_level(w) == "quiet"
-                 else ", notifies the owner, and tells the next session in this folder." if notice_possible()
+                 else ", notifies the owner, and tells the next session in this folder." if notice_possible(w)
                  else " and tells the next session in this folder. No Slack notice on this Mac "
                       "(Alert Bot's key is not here)."))
         return 0
@@ -1122,8 +1128,21 @@ def macos_notify(title, text):
         return False
 
 
-def notice_possible():
-    return bool(alert_bot_token()) or bool(config().get("notify_cmd")) or bool(config().get("macos_notify", True) and sys.platform == "darwin")
+def custom_is_phone(cfg):
+    """Recognize legacy phone scripts stored in the custom fallback slot, including interpreter arguments."""
+    argv = cfg.get("notify_cmd") or []
+    if argv and argv == cfg.get("phone_cmd"):
+        return True
+    return any(re.search(r"imessage|(?:^|[^a-z])(?:sms|quo|text|twilio|phone)(?:[^a-z]|$)", os.path.basename(arg), re.I)
+               for arg in argv if isinstance(arg, str))
+
+
+def notice_possible(w):
+    cfg = config()
+    custom = cfg.get("notify_cmd") or []
+    return bool(alert_bot_token() or (custom and not custom_is_phone(cfg))
+                or (w.get("alert") == "always" and (cfg.get("phone_cmd") or custom))
+                or (cfg.get("macos_notify", True) and sys.platform == "darwin"))
 
 
 ROUTING_REFUSALS = frozenset({"not_in_channel", "channel_not_found", "is_archived"})
@@ -1240,21 +1259,27 @@ def desktop_send(text):
     return macos_notify(head[:80] or "Watches", " ".join(rest.split()) or plain)
 
 
-def slack_dm(text, channel=None, owner_routes=True, phone=True):
+def slack_dm(text, channel=None, owner_routes=True, phone=False):
     # Alert Bot's token: U-ID DMs omit customization and prefix text so Slack routes into Alert Bot's DM;
     # channel posts keep chat:write.customize persona ("Watch" / :eyes:).
     # owner_routes=False (alerts_only): Slack and the given channel only, never the phone or notify_cmd.
     reached = False
+    cfg = config()
+    custom = cfg.get("notify_cmd") or []
+    legacy_phone = custom_is_phone(cfg)
     if owner_routes:
         reached = desktop_send(text)
-        if phone and channel != config().get("alerts_channel", ALERTS_CHANNEL):
-            reached = phone_send(text) or reached   # a notice to the owner also goes to their phone; #alerts posts do not
+        if phone and channel != cfg.get("alerts_channel", ALERTS_CHANNEL):
+            if cfg.get("phone_cmd"):
+                reached = phone_send(text) or reached
+            elif legacy_phone:
+                reached = bool(notify_cmd(text)) or reached
     tok = alert_bot_token()
     uid = S.read_env_value("REPLY_WATCH_SLACK_USER")
     dest = channel or uid
     if not owner_routes and not channel:
         raise S.SourceError("no channel was given and this post may not go to the owner")
-    if owner_routes and (not tok or not dest) and config().get("notify_cmd"):
+    if owner_routes and (not tok or not dest) and custom and not legacy_phone:
         return notify_cmd(text)
     if reached and (not tok or not dest):
         return {"ts": "desktop"}      # no Slack here, and the person was reached another way
@@ -1809,7 +1834,7 @@ def cmd_pickup(a, dm=None, runner=None):
         log(f"watch {a.id}: {fire_status}")
     latest.pop("slack_ts", None)        # a ts left from an earlier firing must not read as this one's
     try:
-        r = tell_owner(w, dm, text)
+        r = tell_owner(latest, dm, text, firing=True)
         latest["slack_ts"] = r.get("ts")
     except NoAlertKey:
         latest["last_error"] = no_notice_line(path)
@@ -1819,7 +1844,7 @@ def cmd_pickup(a, dm=None, runner=None):
     latest.update(status="picked_up", closed=now())
     latest.pop("pending", None)
     save(latest)
-    slack = ("not sent (quiet)" if alert_level(w) == "quiet" else "ok" if latest.get("slack_ts") else latest["last_error"]
+    slack = ("not sent (quiet)" if alert_level(latest) == "quiet" else "ok" if latest.get("slack_ts") else latest["last_error"]
              if latest.get("last_error") == no_notice_line(path) else "FAILED")
     log(f"watch {a.id}: pickup {'written' if ok else 'fallback'} ({path}); slack {slack}")
     print(f"PICKUP {'DONE' if ok else 'FALLBACK'} for watch {a.id}: {path}")
@@ -2550,8 +2575,7 @@ def cmd_report(a, dm=None):
     text = dm_text(label, owed.get("happened") or "it fired.", "The session that owns it has looked.", needs,
                    session_place(w))
     if dm is None:
-        # The always-on job sends it: macOS lets that job text a phone and reach the Keychain, and may refuse
-        # both to whatever app this session runs in.
+        # The always-on job can reach the Keychain even when macOS refuses this session access.
         with watch_lock(a.id):
             latest = load(a.id)
             latest["await_report"] = dict(owed or {"at": now()}, text=text)
@@ -2816,7 +2840,8 @@ def try_orca_wake(w, changes, dm):
         if alert_level(latest) in ("always", "message"):
             r = tell_owner(latest, dm, dm_text(
                 label, happened, f"Woke your Orca session in {folder}; it is carrying on per the card.",
-                "anything that session asks you", f"It is open in Orca, workspace {folder}.", note=gap_line(w)))
+                "anything that session asks you", f"It is open in Orca, workspace {folder}.", note=gap_line(w)),
+                firing=not w.get("ending"))
             told["slack_ts"] = r.get("ts")
     except NoAlertKey:
         told["last_error"] = no_notice_line(path)
@@ -3419,7 +3444,7 @@ def main(argv=None):
                         "placeholders {id} {pickup} {card} {message} {event} only; "
                         "{event} is changed, nudge or expired")
     s.add_argument("--alert", choices=ALERT_LEVELS, default="",
-                   help="how loudly to tell the person; leave out for their usual level from Settings")
+                   help="use the usual settings unless this watch needs an override. Only always requests a text on change")
     al = sub.add_parser("alert", help="change how loudly one watch tells the person")
     al.add_argument("id")
     al.add_argument("level", choices=ALERT_LEVELS + ("default",))
