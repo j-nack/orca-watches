@@ -578,6 +578,22 @@ const driver = String.raw`
       document.activeElement?.blur?.()
       await wait(150)
       ok('a model picked while the scan is running is not reverted by it', document.getElementById('set-summarizer').value === 'codex', document.getElementById('set-summarizer').value)
+    } else if (scenario === 'watcher') {
+      const asked = () => window.__requests.filter(r => r.type === 'watches.uninstallDaemon').length
+      document.querySelector('[data-action="open-settings"]').click()
+      await wait(120)
+      document.querySelector('[data-settings-tab="system"]').click()
+      await wait(60)
+      const press = async sel => { document.querySelector(sel).click(); await wait(60) }
+      ok('the Watcher tab has an uninstall button', !!document.querySelector('[data-action="uninstall-daemon"]'))
+      ok('it says the job outlives the plugin', /after the plugin is removed/.test(document.querySelector('.settings-panel').textContent))
+      await press('[data-action="uninstall-daemon"]')
+      ok('uninstall asks first', /Nothing checks your watches/.test(document.body.textContent) && asked() === 0)
+      await press('[data-action="cancel-confirm"]')
+      ok('cancel uninstalls nothing', asked() === 0)
+      await press('[data-action="uninstall-daemon"]')
+      await press('[data-action="confirm-destructive"]')
+      ok('confirming uninstalls once', asked() === 1, asked())
     } else {
       ok('known scenario', false, scenario)
     }
@@ -603,7 +619,7 @@ try {
 
   let failed = 0
   let total = 0
-  for (const scenario of (process.env.SCENARIO || 'settings,list,detail,dropdown').split(',')) {
+  for (const scenario of (process.env.SCENARIO || 'settings,list,detail,dropdown,watcher').split(',')) {
     const url = `file://${join(dir, 'index.html')}#${scenario}`
     const render = () => execFileSync(chrome, [
       '--headless=new', '--disable-gpu', '--hide-scrollbars', '--window-size=500,1200',

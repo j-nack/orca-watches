@@ -1007,7 +1007,7 @@ const BUILTIN_TOOLS: BuiltinToolSpec[] = [
     id: 'slack',
     name: 'Slack',
     description: 'Watches private Slack channels and threads for teammate replies (ignoring your own and bot messages by default).',
-    setupHint: 'Uses a saved Slack bot or user read token in Keychain / secrets.env. Invite the bot to any private channel you want to watch.',
+    setupHint: 'Uses a Slack bot or user read token saved in macOS Keychain. Invite the bot to any private channel you want to watch.',
   },
   {
     id: 'cubby',
@@ -1413,6 +1413,10 @@ async function scanModels(): Promise<ModelOption[]> {
   return classifyAndSortModels(groups, { openrouterAllow })
 }
 
+/** The background job's name in launchd (macOS Login Items), and the names it had before 0.13. */
+const JOB_LABEL = 'com.j-nack.orca-watches'
+const OLD_JOB_LABELS = ['com.orca.watches', 'com.vaulta.watch']
+
 async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daemon: DaemonStatus; engineConfig: AlertAndEngineConfig }> {
   const homeDir = watchHome()
   const installed = deps.exists(script())
@@ -1420,11 +1424,14 @@ async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daem
   let summary = installed ? 'Installed' : 'Not installed yet'
 
   if (installed) {
-    const label = homeDir.endsWith(join('.claude', 'watch')) ? 'com.vaulta.watch' : 'com.orca.watches'
-    const lc = await deps.run(['/bin/launchctl', 'list', label], 5_000).catch(() => ({ code: -1, stdout: '', stderr: '' }))
-    if (lc.code === 0) {
+    const loaded = async (label: string) =>
+      (await deps.run(['/bin/launchctl', 'list', label], 5_000).catch(() => ({ code: -1 }))).code === 0
+    if (await loaded(JOB_LABEL)) {
       running = true
       summary = 'Background watcher running (checks every 5 min)'
+    } else if ((await Promise.all(OLD_JOB_LABELS.map(loaded))).includes(true)) {
+      running = true
+      summary = 'Background watcher running from an older version. Reinstall it to update'
     } else {
       summary = 'Installed, background watcher not running'
     }
@@ -1915,6 +1922,17 @@ async function installDaemon(orca: OrcaWorkerApi): Promise<Outcome> {
   return { ok: true, message: firstLine(out.stdout) || 'Background watcher installed and running.' }
 }
 
+/** Stops the background job and removes it from macOS. Watches, cards and settings stay. */
+async function uninstallDaemon(orca: OrcaWorkerApi): Promise<Outcome> {
+  const src = deps.exists(bundledScript()) ? bundledScript() : script()
+  const out = await deps.run(['/usr/bin/python3', src, 'uninstall'], 30_000)
+  await refresh(orca, true)
+  const said = firstLine(out.stdout || out.stderr)
+  return out.code === 0
+    ? { ok: true, message: said || 'Background watcher stopped and removed.' }
+    : { ok: false, message: said || 'Could not remove the background watcher.' }
+}
+
 async function checkSources(): Promise<Outcome & { report: string }> {
   const src = deps.exists(script()) ? script() : bundledScript()
   const out = await deps.run(['/usr/bin/python3', src, 'check-sources'], 45_000)
@@ -2091,10 +2109,18 @@ async function listTargets(orca: OrcaWorkerApi): Promise<{ targets: SessionTarge
   // Map Orca tabId (from paneKey "<tabId>:<paneId>") by worktreeId+agent and by orcaSessionId
   const tabByKey = new Map<string, string>()
   const tabByOrcaSession = new Map<string, string>()
+  // Orca does not say which chat holds a conversation, so a chat is matched by workspace, agent and title,
+  // and only when nothing else there shares them: a watch must never wake the wrong chat.
+  const byTitle = new Map<string, { chat: string; count: number }>()
   if (cliAgentRes.code === 0) {
     try {
-      const parsed = JSON.parse(cliAgentRes.stdout) as { result?: { agents?: { orcaSessionId?: string; worktreeId?: string; agent?: string; paneKey?: string }[] } }
+      const parsed = JSON.parse(cliAgentRes.stdout) as { result?: { agents?: { orcaSessionId?: string; worktreeId?: string; agent?: string; paneKey?: string; kind?: string; title?: string }[] } }
       for (const item of parsed?.result?.agents ?? []) {
+        if (item.title) {
+          const key = JSON.stringify([item.worktreeId, item.agent, item.title])
+          const chat = item.kind === 'chat' ? item.orcaSessionId ?? '' : ''
+          byTitle.set(key, { chat, count: (byTitle.get(key)?.count ?? 0) + 1 })
+        }
         const tabId = typeof item.paneKey === 'string' ? item.paneKey.split(':')[0] : ''
         if (!tabId) continue
         if (item.orcaSessionId) tabByOrcaSession.set(item.orcaSessionId, tabId)
@@ -2104,6 +2130,11 @@ async function listTargets(orca: OrcaWorkerApi): Promise<{ targets: SessionTarge
   }
   const tabIdFor = (wsId: string, terminalId: string, agent: string) =>
     (terminalId && tabByOrcaSession.get(terminalId)) || tabByKey.get(`${wsId}|${agent}`) || tabByKey.get(`${wsId}|`) || ''
+
+  const chatFor = (wsId: string, agent: string, title: string | null | undefined): { chat?: string } => {
+    const hit = title ? byTitle.get(JSON.stringify([wsId, agent, title])) : undefined
+    return hit?.count === 1 && hit.chat ? { chat: hit.chat } : {}
+  }
 
   const targets: SessionTarget[] = []
   const seen = new Set<string>()
@@ -2134,6 +2165,7 @@ async function listTargets(orca: OrcaWorkerApi): Promise<{ targets: SessionTarge
       terminalId: termId,
       sessionId: activeAgent?.sessionId ?? '',
       ...(tabId ? { tabId } : {}),
+      ...chatFor(activeWs.id, agent, activeAgent?.title),
       agent,
       isCurrent: true,
       ...(isBotWs(activeWs) ? { isBot: true } : {}),
@@ -2160,6 +2192,7 @@ async function listTargets(orca: OrcaWorkerApi): Promise<{ targets: SessionTarge
         terminalId: termId,
         sessionId: a.sessionId ?? '',
         ...(tabId ? { tabId } : {}),
+        ...chatFor(ws.id, ag, a.title),
         agent: ag,
         isCurrent: false,
         ...(bot ? { isBot: true } : {}),
@@ -2195,7 +2228,7 @@ async function listTargets(orca: OrcaWorkerApi): Promise<{ targets: SessionTarge
 
 async function reassignWatch(
   orca: OrcaWorkerApi,
-  input: { id: string; workspaceId: string; cwd: string; terminalId: string; sessionId: string; agent: string },
+  input: { id: string; workspaceId: string; cwd: string; terminalId: string; sessionId: string; agent: string; chat?: string },
 ): Promise<Outcome> {
   const r = row(input.id)
   if (!r || !ID.test(input.id)) return { ok: false, message: 'That watch is no longer in the list.' }
@@ -2206,9 +2239,10 @@ async function reassignWatch(
     input.id,
     '--cwd', input.cwd || '',
     '--worktree', input.workspaceId || '',
-    '--terminal', input.terminalId || '',
+    '--terminal', input.chat ? '' : input.terminalId || '',
     '--agent', input.agent || '',
     '--session-id', input.sessionId || '',
+    ...(input.chat ? ['--chat', input.chat] : []),
   ]
   let out = await deps.run(argv, RUN_MS)
   // If installed watch.py is older and lacks `reassign`, fall back to bundled engine/watch.py
@@ -2220,7 +2254,9 @@ async function reassignWatch(
     return { ok: false, message: `Could not switch session: ${firstLine(out.stderr || out.stdout)}` }
   }
   await refresh(orca, true)
-  return { ok: true, message: 'Switched watch to the selected session.' }
+  return { ok: true, message: /^NOT WOKEN/m.test(out.stdout)
+    ? 'Switched. That session will not be woken when the watch changes; you get a write-up instead. To have a chat woken, ask it to take over this watch.'
+    : 'Switched watch to the selected session.' }
 }
 
 /** The status bar press: show this plugin's panel (not just toggle the sidebar). The worker API has
@@ -2287,6 +2323,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('watches.removeConnector', async input => kept(() => removeConnector(orca, input)))
   orca.panels.handle('watches.setupWithAgent', async input => setupWithAgent(orca, input))
   orca.panels.handle('watches.installDaemon', async () => installDaemon(orca))
+  orca.panels.handle('watches.uninstallDaemon', async () => uninstallDaemon(orca))
   orca.panels.handle('watches.checkSources', async () => checkSources())
   orca.panels.handle('watches.saveEngineConfig', async patch => saveEngineConfig(patch))
   orca.panels.handle('watches.testAlert', async ({ channel, draft }) => testAlert(channel, draft))

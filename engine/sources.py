@@ -41,7 +41,8 @@ GOOGLE_SCOPES = {"gmail": [{"mail.google.com", "gmail.readonly", "gmail.modify"}
                           {"openid", "userinfo.email", "userinfo.profile", "email", "profile"}],
                  "chat-list": [{"chat.spaces", "chat.spaces.readonly"}]}
 GOOGLE_SERVICE_NAMES = {"gmail": "Gmail", "drive": "Sheets or Drive", "chat": "Google Chat"}
-SECRETS = os.path.expanduser(os.environ.get("WATCH_SECRETS", "~/.claude/secrets.env"))
+
+
 def watch_home():
     if os.environ.get("WATCH_HOME"):
         return os.path.expanduser(os.environ["WATCH_HOME"])
@@ -111,20 +112,9 @@ def keychain_get(name):
     return ""
 
 
-def read_env_value(name, path=None):
-    if os.environ.get(name):
-        return os.environ[name]
-    kc = keychain_get(name)
-    if kc:
-        return kc
-    try:
-        with open(path or SECRETS) as f:
-            for line in f:
-                if line.startswith(name + "="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
-    except OSError:
-        pass
-    return ""
+def read_env_value(name):
+    """A key from the environment, else from this plugin's own Keychain items. Nowhere else."""
+    return os.environ.get(name) or keychain_get(name)
 
 
 # A tool whose name has any of these may change something: never called by a watch, never allowed in
@@ -135,18 +125,8 @@ WRITE_WORDS = ("create", "update", "send", "delete", "post", "modify", "manage",
 
 
 def alert_bot_token():
-    """Alert Bot's token (chat:write, chat:write.customize, groups:history): ALERT_BOT_TOKEN in the
-    environment or secrets file, else the login Keychain item slack / alert-bot. Never another
-    app's token. WATCH_NO_KEYCHAIN=1 skips the Keychain (tests)."""
-    tok = read_env_value("ALERT_BOT_TOKEN")
-    if tok or os.environ.get("WATCH_NO_KEYCHAIN"):
-        return tok
-    try:
-        out = subprocess.run(["security", "find-generic-password", "-s", "slack", "-a", "alert-bot", "-w"],
-                             capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
+    """Alert Bot's token (chat:write, chat:write.customize, groups:history). Never another app's token."""
+    return read_env_value("ALERT_BOT_TOKEN")
 
 
 def _curl(url, body, headers, timeout):
@@ -1073,7 +1053,7 @@ class Slack(Source):
         # channel the owner can; without it, fall back to Alert Bot, which sees only channels it was added to.
         tok = read_env_value("WATCH_SLACK_READ_TOKEN") or alert_bot_token()
         if not tok:
-            raise SourceError("No Slack key is saved on this Mac (technical detail: WATCH_SLACK_READ_TOKEN, or Alert Bot's Keychain item slack / alert-bot or ALERT_BOT_TOKEN, in " + SECRETS + ")")
+            raise SourceError("No Slack key is saved on this Mac. Save one under Settings > Alerts (WATCH_SLACK_READ_TOKEN or ALERT_BOT_TOKEN)")
         return {"Authorization": "Bearer " + tok}
 
     def what(self):

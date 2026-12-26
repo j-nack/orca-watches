@@ -676,6 +676,69 @@ test('listTargets puts active session first and reassign calls watch.py reassign
   await w.deactivate()
 })
 
+/** The machine with an installed engine, `launchctl list` answering only for `loaded`, and Orca's agent list. */
+function jobMachine(loaded: string[], agents: unknown[] = []) {
+  const runs: string[][] = []
+  main.useDeps({
+    home: '/home/test', tmp: '/tmp/test',
+    exists: p => p.endsWith('/watch.py'),
+    run: async argv => {
+      runs.push(argv)
+      if (argv[0] === '/bin/launchctl') return { code: loaded.includes(argv[2]!) ? 0 : 113, stdout: '', stderr: '' }
+      if (argv[1] === 'agent' && argv[2] === 'list') return { code: 0, stdout: JSON.stringify({ ok: true, result: { agents } }), stderr: '' }
+      if (argv[2] === 'uninstall') return { code: 0, stdout: 'Background watcher stopped and removed. Your watches are kept.\n', stderr: '' }
+      if (argv[2] === 'reassign') return { code: 0, stdout: 'REASSIGNED  x\n' + (argv.includes('--chat') ? '' : 'NOT WOKEN  no Orca chat was given\n'), stderr: '' }
+      if (argv[2] === 'list') return { code: 0, stdout: JSON.stringify(FIXTURE_ROWS), stderr: '' }
+      return { code: 0, stdout: '', stderr: '' }
+    },
+    readText: async () => null, writeText: async () => undefined, remove: async () => undefined,
+    append: async () => undefined, watchDir: () => () => undefined, listDir: () => [],
+  })
+  return runs
+}
+
+test('the watcher counts as running under its own name, and an old name asks for a reinstall', async () => {
+  for (const [label, running, says] of [['com.j-nack.orca-watches', true, /checks every 5 min/], ['com.orca.watches', true, /[Rr]einstall/], ['com.vaulta.watch', true, /[Rr]einstall/], ['', false, /not running/]] as const) {
+    jobMachine([label])
+    const w = await mountWorker(main, { host: host() })
+    const st = await w.request('watches.getSettings', {})
+    assert.equal(st.daemon!.running, running, label)
+    assert.match(st.daemon!.summary, says)
+    await w.deactivate()
+  }
+})
+
+test('uninstalling the watcher runs the engine once and passes on what it said', async () => {
+  const runs = jobMachine(['com.j-nack.orca-watches'])
+  const w = await mountWorker(main, { host: host() })
+  const o = await w.request('watches.uninstallDaemon', {})
+  assert.equal(o.ok, true)
+  assert.match(o.message, /stopped and removed/)
+  assert.equal(runs.filter(r => r[2] === 'uninstall').length, 1)
+  assert.equal(runs.filter(r => r[2] === 'install').length, 0)
+  await w.deactivate()
+})
+
+test('switching to a chat names the chat, and a session that cannot be matched to one says it will not be woken', async () => {
+  const chat = (id: string, title: string) => ({ orcaSessionId: id, kind: 'chat', agent: 'claude', title, worktreeId: 'ws-ops', paneKey: `tab-${id}:x` })
+  const agents = [chat('chat-gate-1', 'Gate repair'), chat('chat-twin-1', 'Twins'), chat('chat-twin-2', 'Twins')]
+  const open = (sessionId: string, title: string) => ({ terminalId: null, title, agent: 'claude', state: 'done', stateStartedAt: 1, sessionId })
+  const runs = jobMachine(['com.j-nack.orca-watches'], agents)
+  const w = await mountWorker(main, { host: host({ 'agents.list': { agents: [open('sess-gate', 'Gate repair'), open('sess-twin', 'Twins')] } }) })
+  await w.request('watches.list', { fresh: true })
+  const { targets } = await w.request('watches.listTargets', {})
+  const gate = targets.find(t => t.sessionId === 'sess-gate')!
+  const twin = targets.find(t => t.sessionId === 'sess-twin')!
+  assert.equal(gate.chat, 'chat-gate-1')
+  assert.equal(twin.chat, undefined)
+  const go = (t: typeof gate) => w.request('watches.reassign', { id: 'a1b2c3d4', workspaceId: t.workspaceId, cwd: t.cwd, terminalId: t.terminalId, sessionId: t.sessionId, agent: t.agent, ...(t.chat ? { chat: t.chat } : {}) })
+  assert.ok(!/woken/.test((await go(gate)).message))
+  const sent = runs.find(r => r[2] === 'reassign')!
+  assert.equal(sent[sent.indexOf('--chat') + 1], 'chat-gate-1')
+  assert.match((await go(twin)).message, /not be woken/)
+  await w.deactivate()
+})
+
 /** A settings host: which keys are saved, which Google sign-ins exist, what Composio lists. */
 function toolHost(written: Record<string, string>, opts: { saved?: string[]; google?: string; byService?: string[]; composio?: unknown[]; mailTest?: string } = {}) {
   const calls: { argv: string[][] } = { argv: [] }

@@ -4,7 +4,6 @@ import io
 import json
 import os
 from pathlib import Path
-import sqlite3
 import sys
 import tempfile
 import time
@@ -16,6 +15,8 @@ os.environ.setdefault("WATCH_HOME", _HOME)        # never the real watch folder,
 os.environ["WATCH_NO_LAUNCHD"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 import watch  # noqa: E402
+
+REAL_INSTALL, REAL_LOADED = watch.ensure_installed, watch.job_loaded
 
 CHAT = "chat0001-aaaa-bbbb"
 CONV = "chatconv-0001-cccc"
@@ -71,12 +72,10 @@ class ChatWakeTests(unittest.TestCase):
         stack.enter_context(patch.multiple(
             watch, HOME=str(home), WATCHES=str(home / "watches"), CARDS=str(home / "cards"),
             PICKUPS=str(home / "pickups"), CONFIG=str(home / "config.json"), LOG=str(home / "sweep.log"),
-            ORCA_PROFILES=str(home / "profiles"), ORCA_RUNTIME=str(home / "no-runtime.json"),
-            ORCA_AGENT_DB=str(home / "agent-session-domain.db"), ORCA_BIN=self.orca))
-        stack.enter_context(patch.object(watch, "ensure_installed", lambda quiet=False: None))
+            ORCA_BIN=self.orca))
+        stack.enter_context(patch.object(watch, "ensure_installed", side_effect=AssertionError("nothing may install")))
+        stack.enter_context(patch.object(watch, "job_loaded", return_value=True))
         stack.enter_context(patch.object(watch, "_pause", lambda s: None))
-        self.rpc = stack.enter_context(patch.object(watch, "_orca_rpc", return_value=None))
-        stack.enter_context(patch.object(watch, "_agent_argv", lambda names: []))
         # The test may itself run inside an Orca session: none of the caller's Orca or agent ids leak in.
         stack.enter_context(patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home / "claude-config")}))
         for k in ("ORCA_STRUCTURED_SESSION", "ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE", "ORCA_WORKTREE_ID",
@@ -105,19 +104,6 @@ class ChatWakeTests(unittest.TestCase):
         return patch.dict(os.environ, {"ORCA_STRUCTURED_SESSION": "1", "ORCA_AGENT_SESSION_ID": chat,
                                        "ORCA_CLI_BIN_DIR": self.bindir, "ORCA_TERMINAL_HANDLE": "structworker_0000",
                                        "CLAUDE_CODE_SESSION_ID": conv})
-
-    def chat_db(self, records):
-        db = watch.ORCA_AGENT_DB
-        if os.path.exists(db):
-            os.remove(db)
-        with contextlib.closing(sqlite3.connect(db)) as c:
-            c.execute("create table agent_session_records (session_id text, record_json text)")
-            for chat, conv, ws in records:
-                c.execute("insert into agent_session_records values (?, ?)", (chat, json.dumps({
-                    "sessionId": chat, "provider": "claude", "location": {"workspaceId": ws},
-                    "providerHandleChain": [{"handle": {"provider": "claude", "sessionId": "older-conv-0000"}},
-                                            {"handle": {"provider": "claude", "sessionId": conv}}]})))
-            c.commit()
 
     def command(self, *args):
         out = io.StringIO()
@@ -167,7 +153,6 @@ class ChatWakeTests(unittest.TestCase):
             watch.ORCA_WAKE_TEXT.format(id=self.record["id"], pickup=w["pickup_file"])))
         self.assertNotIn("a reply arrived", json.dumps(self.orca_log()))     # never the changed data
         self.assertFalse(any(c[0] == "terminal" for c in self.orca_log()))
-        self.rpc.assert_not_called()
         self.assertTrue(any(c[:2] == ["agent", "wait"] and c[2] == "req-0001-abcd" for c in self.orca_log()))
         self.assertEqual(w["orca"].get("chat"), CHAT)
         self.assertNotIn("terminal", w["orca"])
@@ -202,17 +187,6 @@ class ChatWakeTests(unittest.TestCase):
         self.assertTrue(ran)
         self.assertEqual(self.orca_log(), [])
 
-    def test_a_cleared_chat_is_not_sent_to(self):
-        self.chat_db([(CHAT, "cleared-conv-9999", WS)])
-        w, ran, _ = self.fire()
-        self.assertTrue(ran)
-        self.assertEqual(self.sends(), [])
-        self.assertIn("different conversation", w.get("orca_wake_failed", ""))
-        self.chat_db([(CHAT, CONV, WS)])
-        w, ran, _ = self.fire()
-        self.assertTrue(w.get("woke_orca"))
-        self.assertEqual(len(self.sends()), 1)
-
     def test_a_due_follow_up_is_sent_to_the_chat_and_the_watch_stays_open(self):
         rec = dict(self.record, status="open", nudge_pending={"k": 1, "started": time.time()}, nudge_days=[1])
         rec.pop("pending")
@@ -240,11 +214,9 @@ class ChatWakeTests(unittest.TestCase):
         for route in shapes:
             with self.subTest(route=route):
                 self.set_orca(chat_gone=True)
-                with patch.object(watch, "_orca_rpc", return_value={"ok": False}):
-                    ok, why, new = watch.orca_wake(dict(self.record, orca=route), "pickup.md")
+                ok, why = watch.orca_wake(dict(self.record, orca=route), "pickup.md")
                 self.assertFalse(ok)
                 self.assertTrue(why)
-                self.assertEqual(new, "")
                 w, ran, _ = self.fire(record=dict(self.record, orca=route), chat_gone=True)
                 self.assertTrue(ran, w)
                 self.assertTrue(w.get("pickup_file"))
@@ -279,31 +251,6 @@ class ChatWakeTests(unittest.TestCase):
         watch.save(dict(self.record, status="open", session_id="term-conv-0001",
                         orca={"terminal": "term_abc-123", "worktree": "repo::/x/ws", "agent": "claude",
                               "bin": self.orca, "provider": {"key": "session_id", "id": "term-conv-0001"}}))
-
-    def test_reassign_by_conversation_id_finds_the_chat(self):
-        self.term_watch()
-        self.chat_db([(CHAT, CONV, WS)])
-        code, out = self.command("reassign", self.record["id"], "--session-id", CONV, "--agent", "claude")
-        m = watch.load(self.record["id"])
-        self.assertEqual(code, 0, out)
-        self.assertEqual(m["orca"].get("chat"), CHAT)
-        self.assertEqual(m["orca"].get("worktree"), WS)
-        self.assertNotIn("terminal", m["orca"])
-        self.assertEqual(m["orca"]["provider"], {"key": "session_id", "id": CONV})
-        w, ran, _ = self.fire(record=dict(m, status="picking_up", pending=self.record["pending"]))
-        self.assertTrue(w.get("woke_orca"))
-        self.assertTrue(self.sends())
-        self.rpc.assert_not_called()
-
-    def test_reassign_as_the_panel_calls_it_keeps_the_panels_workspace(self):
-        self.term_watch()
-        self.chat_db([(CHAT, CONV, WS)])
-        code, out = self.command("reassign", self.record["id"], "--cwd", str(self.home), "--worktree", "ws-from-panel",
-                                 "--terminal", "", "--agent", "claude", "--session-id", CONV)
-        m = watch.load(self.record["id"])
-        self.assertEqual(code, 0, out)
-        self.assertEqual(m["orca"].get("chat"), CHAT)
-        self.assertEqual(m["orca"].get("worktree"), "ws-from-panel")
 
     def test_reassign_chat_flag(self):
         self.term_watch()

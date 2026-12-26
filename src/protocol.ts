@@ -185,6 +185,8 @@ export interface SessionTarget {
   terminalId: string
   sessionId: string
   tabId?: string
+  /** The Orca chat to wake, when it could be told apart from every other session there. */
+  chat?: string
   agent: string
   isCurrent: boolean
   isBot?: boolean
@@ -269,6 +271,10 @@ declare module 'orca' {
       input: Record<string, never>
       output: Outcome
     }
+    'watches.uninstallDaemon': {
+      input: Record<string, never>
+      output: Outcome
+    }
     'watches.checkSources': {
       input: Record<string, never>
       output: Outcome & { report: string }
@@ -286,7 +292,7 @@ declare module 'orca' {
       output: { targets: SessionTarget[] }
     }
     'watches.reassign': {
-      input: { id: string; workspaceId: string; cwd: string; terminalId: string; sessionId: string; agent: string }
+      input: { id: string; workspaceId: string; cwd: string; terminalId: string; sessionId: string; agent: string; chat?: string }
       output: Outcome
     }
   }

@@ -142,7 +142,7 @@ def cmd_ask(a):
 
 def cmd_status(a, config):
     for name, (label, where) in KNOWN_KEYS.items():
-        v = S.alert_bot_token() if name == "ALERT_BOT_TOKEN" else S.read_env_value(name)    # also its own Keychain item
+        v = S.read_env_value(name)
         if not v and name in ("CUBBY_READONLY_API_KEY", "QUO_API_KEY"):
             continue    # listed only for someone who uses it
         print(f"SAVED  {label} ({name}), {len(v)} characters" if v

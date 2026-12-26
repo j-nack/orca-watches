@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import test_chat_wake as base          # same fake orca CLI and record shapes
-from test_chat_wake import CHAT, CONV, WS, IDLE, watch
+from test_chat_wake import IDLE, watch
 
 
 class RestartTests(base.ChatWakeTests):
@@ -219,25 +219,8 @@ class RestartTests(base.ChatWakeTests):
             self.assertTrue(watch.orca_up(o))
 
     # ---- Orca up, but it lost the chat in the restart
-    def test_a_chat_orca_no_longer_knows_is_resumed_by_conversation_in_its_workspace(self):
-        self.rpc.return_value = {"ok": True, "result": {"terminal": {"handle": "term_new-001", "agentSessionDisposition": "created"}}}
-        with patch.object(watch, "_orca_type", return_value=(True, "")) as typed:
-            w, ran, dms = self.fire(chat_gone=True)
-        self.assertTrue(w.get("woke_orca"), w.get("orca_wake_failed"))
-        self.assertFalse(ran)
-        method, params = self.rpc.call_args[0][0], self.rpc.call_args[0][1]
-        self.assertEqual(method, "terminal.ensureAgentSession")
-        self.assertEqual(params["providerSession"], {"key": "session_id", "id": CONV})
-        self.assertEqual(params["worktree"], "id:" + WS)
-        self.assertEqual(w["orca"]["terminal"], "term_new-001")
-        self.assertNotIn("chat", w["orca"])
-        typed.assert_called_once()
-        self.assertEqual(self.sends(), [])
-        self.assertEqual(dms, [])                          # told only if the session needs them
-        self.assertIn("await_report", w)
-
-    def test_a_chat_that_cannot_be_resumed_falls_back_to_the_write_up(self):
-        w, ran, dms = self.fire(chat_gone=True)          # no Orca answer to the resume
+    def test_a_chat_orca_no_longer_knows_gets_the_write_up(self):
+        w, ran, dms = self.fire(chat_gone=True)
         self.assertTrue(ran)
         self.assertIn("no longer knows", w["orca_wake_failed"])
         self.assertEqual(len(dms), 1)

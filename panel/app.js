@@ -754,6 +754,7 @@
         terminalId: t.terminalId,
         sessionId: t.sessionId,
         agent: t.agent,
+        ...(t.chat ? { chat: t.chat } : {}),
       })
       state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
       if (res.ok) state.switchOpen = false
@@ -1196,6 +1197,22 @@
       if (res.ok) await refreshSettingsPreservingDraft(true)
     } catch {
       state.note = { tone: 'danger', text: 'Could not install background watcher.' }
+    }
+    state.busy = ''
+    render()
+  }
+
+  async function runUninstallDaemon() {
+    if (!window.orca || !window.orca.plugin) return
+    state.busy = 'uninstall-daemon'
+    state.note = { tone: 'info', text: 'Removing the background watcher…' }
+    render()
+    try {
+      const res = await window.orca.plugin.request('watches.uninstallDaemon', {})
+      state.note = { tone: res.ok ? 'success' : 'danger', text: res.message }
+      await refreshSettingsPreservingDraft(true)
+    } catch {
+      state.note = { tone: 'danger', text: 'Could not remove the background watcher.' }
     }
     state.busy = ''
     render()
@@ -2657,7 +2674,7 @@
 
         <label class="row text-xs" style="cursor:pointer;">
           <input type="checkbox" class="tool-checkbox" id="eng-orca-wake" data-focus-key="eng-orca-wake" ${e.orcaWake ? 'checked' : ''} />
-          <span>Auto-wake sleeping Orca sessions when a watch fires</span>
+          <span>Wake the Orca chat that owns a watch when it fires</span>
         </label>
       </div>
     `
@@ -2811,11 +2828,13 @@
               <strong style="font-size:12.5px;">Background watcher</strong>
               <span class="badge ${st.daemon && st.daemon.running ? 'badge-success' : 'badge-warning'}" style="height:19px;font-size:11px;">${st.daemon ? (st.daemon.running ? 'Running' : st.daemon.installed ? 'Stopped' : 'Not installed') : 'Unknown'}</span>
             </div>
-            <div class="muted text-xs">${esc(st.daemon ? st.daemon.summary : 'Watcher status is not available.')}${st.daemon && st.daemon.summary && !/[.!?]$/.test(st.daemon.summary) ? '.' : ''} Reinstalling restarts the 5-minute check while this Mac is awake.</div>
+            <div class="muted text-xs">${esc(st.daemon ? st.daemon.summary : 'Watcher status is not available.')}${st.daemon && st.daemon.summary && !/[.!?]$/.test(st.daemon.summary) ? '.' : ''} Installing adds a macOS background job that checks your watches every 5 minutes while this Mac is awake. It keeps running when Orca is closed, and after the plugin is removed, until you uninstall it here.</div>
             <div class="row" style="gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm ${st.daemon && st.daemon.running ? '' : 'btn-primary'}" data-action="install-daemon" ${state.busy ? 'disabled' : ''}>
                 ${st.daemon && st.daemon.running ? 'Reinstall &amp; restart watcher' : 'Install &amp; start watcher'}
               </button>
+              ${st.daemon && st.daemon.installed ? `
+              <button type="button" class="btn btn-sm" data-action="uninstall-daemon" data-focus-key="uninstall-daemon" ${state.busy ? 'disabled' : ''}>Uninstall watcher</button>` : ''}
             </div>
             ${st.daemon ? `
               <div class="kv-grid">
@@ -3313,6 +3332,17 @@
       case 'submit-inline-key': void submitInlineKey(); break
       case 'cancel-inline-key': cancelInlineKey(); break
       case 'install-daemon': void runInstallDaemon(); break
+      case 'uninstall-daemon':
+        state.confirmReturnKey = focusKeyOf(target)
+        state.confirmAction = {
+          kind: 'uninstall-daemon',
+          id: '',
+          title: 'Uninstall the background watcher?',
+          body: 'Nothing checks your watches until you install it again. Your watches, cards and settings are kept.',
+          confirmLabel: 'Uninstall watcher',
+        }
+        render()
+        break
       case 'check-sources': void runCheckSources(); break
       case 'copy-source-report': {
         if (state.sourceReport && navigator.clipboard && navigator.clipboard.writeText) {
@@ -3357,6 +3387,8 @@
           void settingsRequest('mail', 'watches.removeMailbox', { address: pending.id }, 'Could not remove that inbox.')
         } else if (pending.kind === 'remove-connector') {
           void removeConnector(pending.id)
+        } else if (pending.kind === 'uninstall-daemon') {
+          void runUninstallDaemon()
         } else if (pending.kind === 'delete-abbr' && state.settings) {
           const pairs = parseAbbrPairs(state.settings.abbreviations).filter((_, i) => i !== Number(pending.id))
           state.abbrEditIdx = -1
