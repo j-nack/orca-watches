@@ -189,7 +189,7 @@ export function toRow(listed: Record<string, unknown>, rec: Record<string, unkno
     silent: listed.silent === true,
     needs: str(listed.needs),
     outcome: str(listed.outcome),
-    reportAt: num(listed.report_at),
+    reportAt: num(listed.report_at) ?? num((rec?.report as { at?: unknown } | undefined)?.at), // an older watcher lists no time; its record has it
     done: false,
     lastOk: num(listed.last_ok),
     wakeFailed: str(listed.wake_failed),

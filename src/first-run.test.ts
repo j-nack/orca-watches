@@ -315,3 +315,28 @@ test('a backup model, an abbreviation, or switching off and on again rewrites no
   assert.equal(written, first)
   await w.deactivate()
 })
+
+test("a connector's key can be replaced without removing the connector", async () => {
+  const tool = { id: 'custom:linear', name: 'Linear', keyName: 'LINEAR_API_KEY', url: 'https://api.example.com/issues', header: 'Authorization', prefix: 'Bearer ', icon: '' }
+  mac({ job: LABEL })
+  const w = await mountWorker(main, { host: host({ customApiTools: [tool] }) })
+  const o = await w.request('watches.setupKey', { keyName: 'LINEAR_API_KEY', secret: 'example-new-value' })
+  assert.equal(o.ok, true, o.message)
+  await w.deactivate()
+})
+
+test('with an older watcher, Done still ends only the request it was clicked on', async () => {
+  const record = (at: number) => JSON.stringify({ report: { at, needs: 'x' } })
+  const file = `${HOME}/watches/d4e5f6a7.json`
+  const m = mac({ job: LABEL, rows: needing({ report_at: undefined }), files: { [file]: record(1000) } })
+  const w = await mountWorker(main, { host: host() })
+  const done = async () => (await w.request('watches.list', { fresh: true })).rows.find(r => r.id === 'd4e5f6a7')!.done
+  await done()
+  await w.request('watches.markDone', { id: 'd4e5f6a7' })
+  assert.equal(await done(), true)
+  m.state.rows = needing({ report_at: 1000 })       // the watcher is updated: still the same request
+  assert.equal(await done(), true)
+  m.state.rows = needing({ report_at: undefined }); m.files[file] = record(2000)
+  assert.equal(await done(), false)
+  await w.deactivate()
+})

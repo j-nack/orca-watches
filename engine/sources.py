@@ -70,7 +70,7 @@ AUTO_SUBJECT = re.compile(
     re.I,
 )
 
-BOUNCE_SENDER = re.compile(r"^(mailer-daemon|postmaster)@", re.I)
+BOUNCE_SENDER = re.compile(r"^(mailer-daemon|postmaster|mail-daemon|microsoftexchange[0-9a-f]*)@", re.I)
 BOUNCE_SUBJECT = re.compile(r"^\s*(delivery status notification|undeliverable|undelivered mail|returned mail|"
                             r"failure notice|mail delivery (failed|subsystem))", re.I)
 
@@ -80,7 +80,8 @@ def is_bounce(m):
     subject = m.get("subject") or ""
     if re.search(r"delay", subject, re.I):
         return False
-    return bool(BOUNCE_SUBJECT.match(subject) or BOUNCE_SENDER.match(addr(m["sender"])))
+    # The subject alone is not enough: a person may write about returned mail.
+    return bool(BOUNCE_SENDER.match(addr(m["sender"])) or (m.get("auto") and BOUNCE_SUBJECT.match(subject)))
 
 
 class SourceError(Exception):
@@ -287,6 +288,7 @@ def cubby_base():
 
 class Source:
     name = "?"
+    started = 0          # when the watch was created, if it is one
 
     def __init__(self, target, opts=None):
         self.target, self.opts = dict(target), dict(opts or {})
@@ -1342,13 +1344,13 @@ class GitHub(Source):
             "reviewers": sorted(str((x or {}).get("login") or "") for x in (pr or {}).get("requested_reviewers") or []),
             "comments": [{"id": str(c.get("id")), "by": str((c.get("user") or {}).get("login") or ""),
                           "by_type": str((c.get("user") or {}).get("type") or "User"),
-                          "text": clip(c.get("body"), 500)} for c in comments],
+                          "at": to_ms(c.get("created_at")), "text": clip(c.get("body"), 500)} for c in comments],
             "reviews": [{"id": str(r.get("id")), "by": str((r.get("user") or {}).get("login") or ""),
                          "by_type": str((r.get("user") or {}).get("type") or "User"),
-                         "state": str(r.get("state") or ""), "text": clip(r.get("body"), 400)} for r in reviews],
+                         "at": to_ms(r.get("submitted_at")), "state": str(r.get("state") or ""), "text": clip(r.get("body"), 400)} for r in reviews],
             "review_comments": [{"id": str(c.get("id")), "by": str((c.get("user") or {}).get("login") or ""),
                                  "by_type": str((c.get("user") or {}).get("type") or "User"),
-                                 "path": str(c.get("path") or ""), "text": clip(c.get("body"), 350)}
+                                 "at": to_ms(c.get("created_at")), "path": str(c.get("path") or ""), "text": clip(c.get("body"), 350)}
                                 for c in review_comments],
             "checks": checks,
         }
@@ -1366,16 +1368,20 @@ class GitHub(Source):
                 return True
             return False
 
+        def before(x):
+            """Written before the watch began, but missing from its baseline: older versions kept only the first 100."""
+            return bool(x.get("at")) and x["at"] < (self.started - 600) * 1000
+
         out = []
         if rule in ("any", "comment"):
             old_ids = {c["id"] for c in base.get("comments", [])}
             for c in new.get("comments", []):
-                if c["id"] in old_ids or skip(c):
+                if c["id"] in old_ids or skip(c) or before(c):
                     continue
                 out.append(f"New comment by {c['by'] or 'someone'}: \"{c['text']}\"")
             old_rc_ids = {c["id"] for c in base.get("review_comments", [])}
             for c in new.get("review_comments", []):
-                if c["id"] in old_rc_ids or skip(c):
+                if c["id"] in old_rc_ids or skip(c) or before(c):
                     continue
                 where = f" on {c['path']}" if c.get("path") else ""
                 out.append(f"New review comment by {c['by'] or 'someone'}{where}: \"{c['text']}\"")
@@ -1387,6 +1393,8 @@ class GitHub(Source):
                 label = r["state"].replace("_", " ").title() if r.get("state") else "Review"
                 prev = old_reviews.get(r["id"])
                 suffix = f": \"{r['text']}\"" if r.get("text") else ""
+                if not prev and before(r):
+                    continue
                 if not prev:
                     out.append(f"New review by {r['by'] or 'someone'}: {label}{suffix}")
                 elif prev.get("state") != r["state"] or prev.get("text") != r["text"]:

@@ -636,6 +636,22 @@ const driver = String.raw`
       ok('a known provider gets a link to make an app password and no server box', /Not your normal password/.test(text()) && /myaccount\.google\.com\/apppasswords/.test(document.getElementById('mail-help').innerHTML) && hostBox().hidden)
       type('mail-address', 'me@work.example')
       ok('an unknown provider is asked for its mail server', !hostBox().hidden && !document.querySelector('#mail-help a'))
+      type('mail-host', 'imap.work.example')
+      type('mail-address', 'me@gmail.com')
+      type('mail-secret', 'app-pass')
+      await click('[data-action="submit-add-inbox"]')
+      await wait(80)
+      const sent = window.__requests.filter(r => r.type === 'watches.addMailbox').at(-1)?.input
+      ok('a password is never sent to a server box that is no longer shown', sent?.address === 'me@gmail.com' && sent.host === '', JSON.stringify(sent?.host))
+      await click('[data-focus-key="settings-back"]')
+      await wait(80)
+      await send({ watcher: { state: 'on', outdated: false } })
+      window.__delay = { 'watches.getSettings': 400 }
+      await click('[data-action="setup-inbox"]')
+      document.getElementById('mail-secret').focus()
+      await wait(600)
+      window.__delay = {}
+      ok('the end of a scan does not move typing out of the password box', document.activeElement?.id === 'mail-secret', document.activeElement?.id)
       await click('[data-focus-key="settings-back"]')
       await wait(80)
 

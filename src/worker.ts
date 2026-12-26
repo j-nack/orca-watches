@@ -1734,7 +1734,7 @@ async function setupKey(orca: OrcaWorkerApi, input: { keyName: string; secret?: 
     return { ok: true, message: `${saved.message} ${(await allow(orca, source.id)) ? CAN_WATCH : TICK_IT}` }
   }
   const existing = customApiTools.find(t => t.keyName === keyName)
-  if (existing) return setupCustomKeyInternal(orca, existing.name, existing.keyName, input.secret)
+  if (existing) return setupCustomKeyInternal(null, existing.name, existing.keyName, input.secret)
   return { ok: false, message: `Unsupported key: ${keyName || '(empty)'}.` }
 }
 

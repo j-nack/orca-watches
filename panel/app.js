@@ -1273,7 +1273,9 @@
       state.pendingFocusKey = '#mail-address'
     }
     await openSettings(false)
-    if (addInbox) {
+    // The form is usable while Settings loads: never pull someone out of a box they are typing in.
+    const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)
+    if (addInbox && !typing) {
       state.pendingFocusKey = '#mail-address'
       render()
     }
@@ -2558,7 +2560,7 @@
 
   async function addInbox() {
     const m = state.mail
-    const res = await settingsRequest('mail', 'watches.addMailbox', { address: m.address, via: m.via, host: m.host, secret: m.secret }, 'Could not add that inbox.', 180000)
+    const res = await settingsRequest('mail', 'watches.addMailbox', { address: m.address, via: m.via, host: mailProvider(m.address) ? '' : m.host, secret: m.secret }, 'Could not add that inbox.', 180000)
     if (res && res.ok) {
       state.mail = { open: false, address: '', via: 'imap', host: '', secret: '', accounts: [] }
       render()

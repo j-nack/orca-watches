@@ -206,6 +206,23 @@ class HonestOutcomeTests(base.NoWaiterTests):
                 watch.slack_alert("y")
             self.assertEqual([c.args[1]["channel"] for c in post.call_args_list], [dest, dest])
 
+    def test_your_own_script_is_never_swapped_for_the_shared_channel(self):
+        watch.save_config({"alerts_channel": "C1", "notify_cmd": ["/x/mail-me"], "macos_notify": False})
+        with patch.object(watch, "alert_bot_token", return_value="t"), patch.object(S, "read_env_value", return_value=""), \
+                patch.object(watch, "_post_slack_http", side_effect=AssertionError("posted to the channel")), \
+                patch.object(watch, "notify_cmd", return_value={"ts": "cmd"}) as mine:
+            watch.tell_owner(dict(self.record), watch.slack_dm, "x")
+        self.assertEqual(mine.call_count, 1)
+
+    def test_a_sheet_watch_that_names_its_account_needs_no_default(self):
+        class Login:
+            def get(self, url):
+                return {"spreadsheetId": "s"}
+        self.open_watch(source="sheets", target={"spreadsheet": "s", "account": "ann@example.com"})
+        with patch.object(S, "default_google", side_effect=S.SourceError("no default_google")), \
+                patch.object(S.Sheets, "login", lambda self: Login()):
+            self.assertEqual(watch.check_sheets(), {"spreadsheetId": "s"})
+
     def test_sources_never_set_up_are_not_failures(self):
         with patch.object(S, "read_env_value", return_value=""), patch.object(S, "google_logins", return_value={}), \
                 patch.object(S, "gh_bin", return_value=""), patch.object(S, "mail_accounts", return_value={}):
@@ -269,6 +286,23 @@ class SourceTests(unittest.TestCase):
         with patch.object(S, "gh_api", api):
             self.assertEqual(len(S.GitHub({"repo": "a/b", "issue": "7"}).snapshot()["comments"]), 103)
 
+    def test_an_older_baseline_of_the_first_hundred_does_not_make_old_comments_new(self):
+        when = lambda i: "2026-12-01T00:00:00Z" if i < 130 else "2026-12-20T00:00:00Z"  # noqa: E731
+        entry = lambda i: {"id": i, "body": "x", "user": {"login": "ann"}, "created_at": when(i), "submitted_at": when(i)}  # noqa: E731
+
+        def api(path):
+            if "/comments?" not in path and "/reviews?" not in path:
+                return {"number": 7, "pull_request": {}}  if "/issues/" in path else {}
+            page = int(path.partition("&page=")[2] or 1)
+            return [entry(i) for i in range(131)][(page - 1) * 100:page * 100]
+        with patch.object(S, "gh_api", api):
+            new = S.GitHub({"repo": "a/b", "issue": "7"}).snapshot()
+        old = {k: [{n: v for n, v in c.items() if n != "at"} for c in new[k]][:100]
+               if k in ("comments", "reviews", "review_comments") else new[k] for k in new}
+        w = {"source": "github", "target": {"repo": "a/b", "issue": "7"}, "opts": {"rule": "comment"}, "created": 1797300000}
+        with patch.object(S.GitHub, "me", return_value="me"):
+            self.assertEqual(len([x for x in watch.source_of(w).changes(old, new) if x.startswith("New comment")]), 1)
+
     def test_a_thread_too_long_to_read_is_an_error_not_silence(self):
         api = lambda path: [{"id": 1}] * 100 if "/comments?" in path else {"number": 7}  # noqa: E731
         with patch.object(S, "gh_api", api), self.assertRaises(S.SourceError):
@@ -290,8 +324,8 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(S.Slack({"channel": "C"}).changes({"msgs": {}}, new), [])
 
     def test_a_bounce_fires_and_an_auto_reply_does_not(self):
-        def fires(sender, subject):
-            m = {"id": "m2", "sender": sender, "subject": subject, "internal_ms": 9, "labels": [], "auto": True}
+        def fires(sender, subject, auto=True):
+            m = {"id": "m2", "sender": sender, "subject": subject, "internal_ms": 9, "labels": [], "auto": auto}
             with patch.object(S, "own_emails", return_value=set()):
                 return S.Gmail({"account": "me@x.com", "thread": "t", "after_ms": 1}).changes({}, {"messages": [m]})
         for sender, subject in (("mailer-daemon@googlemail.com", "Delivery Status Notification (Failure)"),
@@ -301,6 +335,9 @@ class SourceTests(unittest.TestCase):
         for sender, subject in (("mailer-daemon@googlemail.com", "Delivery Status Notification (Delay)"),
                                 ("ann@acme.com", "Out of office"), ("ann@acme.com", "Automatic reply: Gate")):
             self.assertEqual(fires(sender, subject), [])
+        # A person writing about returned mail is a reply, not a bounce.
+        self.assertNotIn("not delivered", " ".join(fires("ann@acme.com", "Returned mail for tenant 12", auto=False)))
+        self.assertTrue(fires("ann@acme.com", "Returned mail for tenant 12", auto=False))
 
 
 if __name__ == "__main__":

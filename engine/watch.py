@@ -274,7 +274,9 @@ def save_config(c):
 
 
 def source_of(w):
-    return S.SOURCES[w["source"]](w["target"], w.get("opts"))
+    src = S.SOURCES[w["source"]](w["target"], w.get("opts"))
+    src.started = w.get("created") or 0
+    return src
 
 
 def proc_info(pid):
@@ -1325,8 +1327,9 @@ def slack_dm(text, channel=None, owner_routes=True, phone=False):
                 reached = bool(notify_cmd(text)) or reached
     tok = alert_bot_token()
     uid = S.read_env_value("REPLY_WATCH_SLACK_USER")
-    # Either id saved in Settings serves both kinds of notice when the other is empty.
-    dest = channel or uid or (owner_routes and (cfg.get("slack_dm_user") or cfg.get("alerts_channel"))) or None
+    # Either id saved in Settings serves both kinds of notice when the other is empty. The channel may be shared,
+    # so someone who set up their own script keeps getting these there instead.
+    dest = channel or uid or (owner_routes and (cfg.get("slack_dm_user") or (not custom and cfg.get("alerts_channel")))) or None
     if not owner_routes and not channel:
         raise S.SourceError("no channel was given and this post may not go to the owner")
     if owner_routes and (not tok or not dest) and custom and not legacy_phone:
@@ -2871,7 +2874,6 @@ def cmd_uninstall(a):
 
 
 def check_sheets():
-    login = S.GoogleLogin(S.default_google("drive"), "drive")
     for watch in all_watches():
         if watch.get("source") != "sheets" or watch.get("status") != "open":   # an ended watch's sheet may be long gone
             continue
@@ -2880,7 +2882,7 @@ def check_sheets():
         if sheet:
             sid = urllib.parse.quote(sheet, safe="")
             return source.login().get(f"https://sheets.googleapis.com/v4/spreadsheets/{sid}?fields=spreadsheetId")
-    login.token()
+    S.GoogleLogin(S.default_google("drive"), "drive").token()
     return "the sign-in works; a sheet itself is tested once you watch one"
 
 
