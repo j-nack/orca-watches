@@ -258,7 +258,6 @@ declare module 'orca' {
       }>
       output: Outcome
     }
-    /** The person dealt with what a chat asked for; a later request shows again. */
     /** Open Apple's own installer for the command line tools. */
     'watches.getAppleTools': { input: Record<string, never>; output: Outcome }
     'watches.markSeen': { input: Record<string, never>; output: Outcome }

@@ -1097,8 +1097,8 @@ test('summaries: Antigravity (agy) is called with --model; its old -m flag is re
 
 test('summaries: every agent runs with its tools blocked, and never with a flag that skips permission', async () => {
   const cases: Array<[string, string, RegExp]> = [
-    ['agy', 'antigravity:m', /"deny":\["command\(\*\)","write_file\(\*\)"/], ['gemini', 'gemini:m', /--approval-mode plan/],
-    ['opencode', 'opencode:a/m', /^/], ['grok', 'grok:m', /--permission-mode dontAsk --deny Bash/], ['pi', 'pi:a/m', /--no-tools/],
+    ['agy', 'antigravity:m', /"deny":\["command\(\*\)","write_file\(\*\)"/], ['gemini', 'gemini:m', /--policy \S+gemini-no-tools\.toml/],
+    ['opencode', 'opencode:a/m', /--agent watches-writer/], ['codex', 'codex:m', /--sandbox read-only --ignore-user-config/], ['grok', 'grok:m', /--permission-mode dontAsk --deny Bash/], ['pi', 'pi:a/m', /--no-tools/],
   ]
   for (const [bin, id, block] of cases) {
     const runs = summaryMachine([bin], { current: () => ({ code: 0, stdout: SUMMARY_OK, stderr: '' }) })
@@ -1121,6 +1121,12 @@ test('summaries: with nothing chosen and no Claude, an agent that is here writes
   assert.equal(agy.length, 1)
   assert.ok(!agy[0].includes('--model'))
   assert.equal((await w.request('watches.getSettings', {})).summarizer, '')
+  await w.request('watches.saveSettings', { abbreviations: 'Acme Supply=Acme' })
+  await w.request('watches.saveSettings', { summarizer: '' })
+  await w.request('watches.list', { fresh: true })
+  await new Promise(r => setTimeout(r, 60))
+  assert.equal((await w.request('watches.getSettings', {})).summarizer, '')
+  assert.equal(runs.filter(r => r[0].endsWith('/agy')).length, 1) // and saving something else rewrites nothing
   await w.deactivate()
 })
 

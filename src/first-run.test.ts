@@ -220,6 +220,11 @@ test('write-up choices: nothing chosen, off, and a command of your own all load 
   assert.equal((await read())[0], 'off')
   await save({ pickupModel: '' })
   assert.equal('pickup_model' in m.config(), false)
+  // Saved by an older version, which used Claude for all of these: none may stop the other settings from saving.
+  m.files[CONFIG] = JSON.stringify({ pickup_model: 'custom', pickup_backup_model: 'custom' })
+  assert.deepEqual(await read(), ['', '', 'none', ''])
+  m.files[CONFIG] = JSON.stringify({ pickup_model: 'sonnet' })
+  assert.equal((await read())[0], '')
   await w.deactivate()
 })
 

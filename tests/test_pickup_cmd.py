@@ -39,6 +39,56 @@ class PickupCommandTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
         self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-x")
 
+    def test_codex_runs_without_the_persons_connectors(self):
+        cmd = self.run_on("codex:gpt-x")[0].call_args.args[0]
+        self.assertIn("--ignore-user-config", cmd)
+        self.assertEqual([cmd[i + 1] for i, x in enumerate(cmd) if x == "--disable"], ["apps", "plugins"])
+
+    def test_gemini_is_denied_every_tool_by_a_policy_that_is_installed(self):
+        # Plan mode alone is no block: without a person there, Gemini may leave it and approve everything itself.
+        cmd = self.run_on("gemini:m")[0].call_args.args[0]
+        policy = cmd[cmd.index("--policy") + 1]
+        with open(policy) as f:
+            text = f.read()
+        self.assertIn('toolName = "*"', text)
+        self.assertIn('decision = "deny"', text)
+        self.assertIn(os.path.basename(policy), watch.STABLE_FILES)
+
+    def test_opencode_runs_as_an_agent_of_our_own_so_the_persons_settings_cannot_reopen_it(self):
+        for version, mine, theirs in (("1.19.6", "agent", "agents"), ("opencode v2.5.1", "agents", "agent")):
+            run, _ = self.run_on("opencode:m", stdout=version)
+            cmd, sent = run.call_args.args[0], json.loads(run.call_args.kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
+            self.assertIn(cmd[cmd.index("--agent") + 1], sent[mine])
+            self.assertNotIn(theirs, sent)
+            self.assertEqual("--standalone" in cmd, version.startswith("opencode v2"))
+            self.assertEqual("permission" in sent, version.startswith("1"))   # OpenCode 1 refuses the other name
+
+    def test_an_older_pi_is_not_given_an_option_it_does_not_know(self):
+        self.assertIn("--no-mcp", self.run_on("pi:m", stdout="  --no-mcp   Disable MCP")[0].call_args.args[0])
+        self.assertNotIn("--no-mcp", self.run_on("pi:m", stdout="usage")[0].call_args.args[0])
+
+    def test_output_that_is_not_text_is_a_result_not_a_crash(self):
+        watch.save_config({"pickup_model": "custom", "pickup_command": ["/usr/bin/printf", "fine \\377"]})
+        ok, text = watch.run_pickup(record(pending={"changes": ["a\0b"]}))
+        self.assertTrue(ok)
+        self.assertIn("fine", text)
+
+    def test_a_stray_zero_byte_in_a_message_does_not_stop_the_run(self):
+        self.assertNotIn("\0", watch.pickup_prompt(record(pending={"changes": ["a\0b"]})))
+
+    def test_an_old_default_nobody_chose_does_not_insist_on_claude(self):
+        watch.save_config({"pickup_model": "sonnet"})
+        with patch.object(watch, "claude_bin", return_value=""), patch.object(watch, "_find_cli", side_effect=lambda n: "/x" if n == "codex" else ""), \
+                patch.object(watch, "_run_pickup_spec", return_value=(True, "x")) as run:
+            watch.run_pickup(record())
+        self.assertEqual(run.call_args.args[1], "codex:")
+
+    def test_write_ups_turned_off_are_not_reported_as_a_failure(self):
+        with open(watch.write_pickup(record(), watch.PICKUP_OFF, False)) as f:
+            text = f.read()
+        self.assertNotIn("did not finish", text)
+        self.assertIn("turned off", text)
+
     def test_an_agent_that_is_not_installed_is_not_run(self):
         for agent in ("codex",) + TEXT_ONLY:
             run, (ok, text) = self.run_on(f"{agent}:m", found=lambda name: "")

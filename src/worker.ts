@@ -183,7 +183,7 @@ async function jobState(): Promise<{ running: boolean; old: boolean; job: boolea
 }
 
 // What Install copies (see STABLE_FILES in engine/watch.py). pickup_tools.json is left out: a person may have edited it.
-const ENGINE_FILES = ['watch.py', 'sources.py', 'mailboxes.py', 'mcp_source.py', 'setup_keys.py', 'imessage.applescript', 'INSTRUCTIONS.md']
+const ENGINE_FILES = ['watch.py', 'sources.py', 'mailboxes.py', 'mcp_source.py', 'setup_keys.py', 'imessage.applescript', 'gemini-no-tools.toml', 'INSTRUCTIONS.md']
 /** Updating the plugin does not update the copy the background job runs, so the two are compared. */
 async function engineOutdated(): Promise<boolean> {
   const from = dirname(bundledScript())
@@ -374,7 +374,6 @@ let summarizing = false
 let generation = 0
 let names: Record<string, string> = {}
 let renames: (RenameExample & { at: string; id: string })[] = []
-/** Watch id -> the time of the report the person marked done. */
 /** Summaries and abbreviations are loaded before anything is hashed or shown. */
 let ready: Promise<void> = Promise.resolve()
 const RETRY_MS = 60 * 60 * 1000
@@ -451,7 +450,7 @@ async function setting(orca: OrcaWorkerApi, key: string): Promise<unknown> {
 const BACKUP_STORAGE = ['toolConfig', 'customApiTools', 'names', 'renameLog', 'iconOverrides', 'hidden', 'listDisplay', 'groupBy', 'sort', 'pinned'] as const
 const SETTING_KEYS = ['summarizer', 'summarizerCommand', 'summarizerBackup', 'summarizerBackupCommand', 'abbreviations', 'reviseAgent', 'statusBarTone', 'statusBarFormat'] as const
 const SETTING_DEFAULTS: Record<string, string> = {
-  summarizer: 'haiku',
+  summarizer: '',
   summarizerCommand: '',
   summarizerBackup: 'none',
   summarizerBackupCommand: '',
@@ -633,23 +632,30 @@ function findBin(name: string): string {
 // The text a model gets comes from outside, so an agent runs with its tools blocked by its own documented option, never
 // with one that skips permission prompts. The same blocks as TEXT_AGENTS in engine/watch.py, where write-ups are made.
 const AGY_BLOCKED = JSON.stringify({ permissions: { deny: ['command', 'write_file', 'read_file', 'read_url', 'execute_url', 'download_url', 'mcp'].map(k => `${k}(*)`) } })
-// "permissions" is OpenCode 2's name for it, "permission" is OpenCode 1's.
-const OPENCODE_BLOCKED = JSON.stringify({ permissions: [{ action: '*', resource: '*', effect: 'deny' }], permission: { '*': 'deny' } })
+const geminiBlocked = () => join(dirname(bundledScript()), 'gemini-no-tools.toml')
+/** An agent of our own with nothing allowed: the person's settings for their agents would win over a general rule. */
+const OPENCODE_AGENT = 'watches-writer'
+function opencodeBlocked(): string {
+  const v1 = { permission: { '*': 'deny' } }
+  const v2 = { permissions: [{ action: '*', resource: '*', effect: 'deny' }] }
+  return JSON.stringify(opencodeMajor === 1 ? { ...v1, agent: { [OPENCODE_AGENT]: { ...v1, mode: 'primary' } } } : { ...v2, agents: { [OPENCODE_AGENT]: { ...v2, mode: 'primary' } } })
+}
 const GROK_BLOCKED = ['Bash', 'Edit', 'Read', 'Grep', 'MCPTool', 'WebFetch', 'WebSearch'].flatMap(t => ['--deny', t])
 
-/** OpenCode 2 shares one server between runs, and ours needs its own to be blocked. OpenCode 1 does not know the option. */
-let opencodeAlone: boolean | null = null
-async function learnOpencode(id: string): Promise<void> {
-  const exe = id.startsWith('opencode:') && opencodeAlone === null ? findBin('opencode') : ''
-  if (!exe) return
-  const told = await deps.run([exe, 'run', '--help'], 20_000).catch(() => null)
-  if (told) opencodeAlone = `${told.stdout}${told.stderr}`.includes('--standalone')
+/** OpenCode 1 and 2 name their settings differently, and only 2 has a shared server to stay out of. An older Pi has no connectors. */
+let opencodeMajor = 0
+let piMcp: boolean | null = null
+async function learnAgent(id: string): Promise<void> {
+  const said = async (...argv: string[]) => { const o = await deps.run(argv, 20_000).catch(() => null); return o ? o.stdout + o.stderr : null }
+  if (id.startsWith('opencode:') && findBin('opencode')) opencodeMajor = Number(/(\d+)\.\d+/.exec((await said(findBin('opencode'), '--version')) ?? '')?.[1] ?? 2)
+  if (id.startsWith('pi:') && findBin('pi') && piMcp === null) piMcp = (await said(findBin('pi'), '--help'))?.includes('--no-mcp') ?? null
 }
 
 /** What writes summaries when nothing was chosen: Claude when it is here, else the first agent found, with its own usual model. */
 function agentHere(): string {
   if (findBin('claude')) return 'haiku'
-  const a = Object.keys(AGENT_BINS).find(x => findBin(AGENT_BINS[x]))
+  // The same order as AUTOMATIC in engine/watch.py. Gemini is last: only running it shows whether it is signed in.
+  const a = ['codex', 'antigravity', 'opencode', 'grok', 'pi', 'gemini'].find(x => findBin(AGENT_BINS[x]))
   return a ? `${a}:` : ''
 }
 
@@ -678,18 +684,18 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
   if (agent === 'codex') {
     const exe = findBin('codex')
     if (!exe) return null
-    return { argv: [exe, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', ...pick('-m'), '-'], input: prompt }
+    return { argv: [exe, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ignore-user-config', '--ignore-rules', '--disable', 'apps', '--disable', 'plugins', ...pick('-m'), '-'], input: prompt }
   }
   if (agent === 'gemini') {
     const exe = findBin('gemini')
     if (!exe) return null
     // The Gemini CLI does not load ~/.gemini/.env (where its key lives) from a folder it does not trust; the summary folder is our own empty one.
-    return { argv: [exe, '-p', prompt, ...pick('-m'), '--approval-mode', 'plan', '--allowed-mcp-server-names', 'none', '-e', 'none'], env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' } }
+    return { argv: [exe, '-p', prompt, ...pick('-m'), '--approval-mode', 'plan', '--policy', geminiBlocked(), '--allowed-mcp-server-names', 'none', '-e', 'none'], env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' } }
   }
   if (agent === 'opencode') {
     const exe = findBin('opencode')
     if (!exe) return null
-    return { argv: [exe, 'run', ...(opencodeAlone ? ['--standalone'] : []), ...pick('-m'), prompt], env: { OPENCODE_CONFIG_CONTENT: OPENCODE_BLOCKED } }
+    return { argv: [exe, 'run', ...(opencodeMajor === 1 ? [] : ['--standalone']), '--agent', OPENCODE_AGENT, ...pick('-m'), prompt], env: { OPENCODE_CONFIG_CONTENT: opencodeBlocked() } }
   }
   if (agent === 'grok') {
     const exe = findBin('grok')
@@ -699,7 +705,7 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
   if (agent === 'pi') {
     const exe = findBin('pi')
     if (!exe) return null
-    return { argv: [exe, '-p', '--no-session', '--no-tools', '--no-mcp', '--no-extensions', '--no-skills', '--no-context-files', ...pick('--model'), prompt] }
+    return { argv: [exe, '-p', '--no-session', '--no-tools', ...(piMcp ? ['--no-mcp'] : []), '--no-extensions', '--no-skills', '--no-context-files', ...pick('--model'), prompt] }
   }
   if (agent === 'local') {
     // A model server on this Mac that speaks the OpenAI API (Ollama, LM Studio, llama.cpp). Only ever 127.0.0.1.
@@ -724,13 +730,15 @@ function modelArgv(model: string, customRaw: unknown, prompt: string): { argv: s
 /** Returns [primary, backup?] commands to try in order. */
 async function summarizerChain(orca: OrcaWorkerApi, prompt: string): Promise<{ id: string; argv: string[]; input?: string; env?: Record<string, string> }[]> {
   const ps = await panelSettings(orca)
-  const primaryId = String(ps.summarizer || agentHere())
+  // An older version saved "haiku" for everyone, chosen or not.
+  const chosen = String(ps.summarizer ?? '')
+  const primaryId = !chosen || (chosen === 'haiku' && !findBin('claude')) ? agentHere() : chosen
   if (primaryId === 'off') return []
   const primaryCustom = ps.summarizerCommand
   const backupId = String(ps.summarizerBackup ?? 'none')
   const backupCustom = ps.summarizerBackupCommand
-  await learnOpencode(primaryId)
-  await learnOpencode(backupId)
+  await learnAgent(primaryId)
+  await learnAgent(backupId)
 
   const chain: { id: string; argv: string[]; input?: string; env?: Record<string, string> }[] = []
   const p = modelArgv(primaryId, primaryCustom, prompt)
@@ -1566,9 +1574,12 @@ async function readDaemonAndEngineConfig(savedKeys: Set<string>): Promise<{ daem
     ownEmails: ownEmailsArr.join(', '),
     defaultGoogle: typeof cfg.default_google === 'string' ? cfg.default_google : '',
     orcaWake: cfg.orca_wake !== false,
-    pickupModel: typeof cfg.pickup_model === 'string' ? (cfg.pickup_model === 'none' ? 'off' : cfg.pickup_model) : '',
+    // Older versions saved "sonnet" for everyone, chosen or not, and offered "custom" with nowhere to say which command.
+    pickupModel: typeof cfg.pickup_model !== 'string' || cfg.pickup_model === 'sonnet' || (cfg.pickup_model === 'custom' && !asCmd(cfg.pickup_command)) ? ''
+      : cfg.pickup_model === 'none' ? 'off' : cfg.pickup_model,
     pickupCommand: asCmd(cfg.pickup_command),
-    pickupBackupModel: typeof cfg.pickup_backup_model === 'string' && cfg.pickup_backup_model && cfg.pickup_backup_model !== 'off' ? cfg.pickup_backup_model : 'none',
+    pickupBackupModel: typeof cfg.pickup_backup_model === 'string' && cfg.pickup_backup_model && cfg.pickup_backup_model !== 'off'
+      && (cfg.pickup_backup_model !== 'custom' || asCmd(cfg.pickup_backup_command)) ? cfg.pickup_backup_model : 'none',
     pickupBackupCommand: asCmd(cfg.pickup_backup_command),
   }
 

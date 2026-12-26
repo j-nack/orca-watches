@@ -1,0 +1,5 @@
+# Given to the Gemini CLI with --policy while it writes a summary or a write-up: no tool may be used.
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 999

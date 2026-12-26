@@ -718,6 +718,19 @@ ok('Write-ups can use every model summaries can, a command of your own, or none'
       sel2('eng-pickup-model').value = 'off'
       sel2('eng-pickup-model').dispatchEvent(new Event('change', { bubbles: true }))
       await wait(60)
+      const pickSel = async (id, v) => { sel2(id).value = v; sel2(id).dispatchEvent(new Event('change', { bubbles: true })); await wait(60) }
+      const saved = async () => { await wait(900); return window.__requests.filter(r => r.type === 'watches.saveEngineConfig').at(-1)?.input }
+      await pickSel('eng-pickup-model', '')
+      await pickSel('eng-pickup-backup', 'custom')
+      await pickSel('eng-pickup-model', 'off')
+      const off = await saved()
+      ok('Off is saved even with an unfinished backup command', off?.pickupModel === 'off' && off?.pickupBackupModel === 'none', JSON.stringify(off))
+      await pickSel('eng-pickup-model', 'custom')
+      const own = sel2('eng-pickup-cmd'); own.value = 'not json'; own.dispatchEvent(new Event('input', { bubbles: true }))
+      await pickSel('eng-pickup-model', '')
+      const back = await saved()
+      ok('a mistyped command left behind does not stop saving', back?.pickupModel === '' && back?.pickupCommand === '', JSON.stringify(back))
+      await pickSel('eng-pickup-model', 'off')
       ok('with write-ups off there is no backup to choose', !document.getElementById('eng-pickup-backup') && !document.getElementById('eng-pickup-cmd'))
       ok('summary menus keep their own choices', opts('set-summarizer').includes('custom') && opts('set-summarizer').includes('off'))
       ok('only agents on this computer are offered as the helper', opts('set-agent').join() === 'claude', opts('set-agent').join())

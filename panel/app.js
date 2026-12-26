@@ -1508,8 +1508,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  // Only these can be held to reading while they write (see pickup_run in engine/watch.py).
-
   function renderModelSelectOptions(availableModels, currentValue, isBackup, offLabel) {
     const models = Array.isArray(availableModels) ? availableModels : []
     const isSelected = m => currentValue === m.value || (m.aliases || []).includes(currentValue)
@@ -2904,6 +2902,14 @@
       <div class="muted text-xs" style="margin-top:4px;">It gets the watch and the change on its input and prints the report. Watches can’t limit what your own command does.</div>
     </div>`
 
+  /** A box that is no longer shown must not stop a save with what was left in it. */
+  function dropHiddenCommands(e) {
+    if (e.pickupModel === 'off' && e.pickupBackupModel === 'custom' && !(parseCommandArray(e.pickupBackupCommand).argv || []).length) e.pickupBackupModel = 'none'
+    for (const [chosen, key] of [['pickupModel', 'pickupCommand'], ['pickupBackupModel', 'pickupBackupCommand']]) {
+      if (e[chosen] !== 'custom') { delete state.fieldErrors[key]; if (!parseCommandArray(e[key]).ok) e[key] = '' }
+    }
+  }
+
   function renderModelsTab(st) {
     const noModels = !Array.isArray(st.availableModels) || st.availableModels.length === 0
     return `
@@ -2951,6 +2957,7 @@
               <h3 class="section-heading">Write-ups</h3>
               <div class="muted text-xs">When a chat can’t be woken, this model reads the change and writes you a short report. It can’t change anything on this computer or send anything.</div>
             </div>
+            ${watcherIsStale() ? watcherNotice() : ''}
             <div>
               <label class="field-label" for="eng-pickup-model">Model</label>
               <select class="select" id="eng-pickup-model" data-focus-key="eng-pickup-model">
@@ -3885,8 +3892,8 @@
         if (el.id === 'eng-alert-default') { state.settings.engineConfig.alertDefault = el.value; markSettingsDirty({ immediate: true }); render(); return }
         if (el.id === 'eng-macos-notify') { state.settings.engineConfig.macosNotify = el.checked; markSettingsDirty({ immediate: true }); return }
         if (el.id === 'eng-orca-wake') { state.settings.engineConfig.orcaWake = el.checked; markSettingsDirty({ immediate: true }); return }
-        if (el.id === 'eng-pickup-model') { state.settings.engineConfig.pickupModel = el.value; markSettingsDirty({ immediate: true }); render(); return }
-        if (el.id === 'eng-pickup-backup') { state.settings.engineConfig.pickupBackupModel = el.value; markSettingsDirty({ immediate: true }); render(); return }
+        if (el.id === 'eng-pickup-model') { state.settings.engineConfig.pickupModel = el.value; dropHiddenCommands(state.settings.engineConfig); markSettingsDirty({ immediate: true }); render(); return }
+        if (el.id === 'eng-pickup-backup') { state.settings.engineConfig.pickupBackupModel = el.value; dropHiddenCommands(state.settings.engineConfig); markSettingsDirty({ immediate: true }); render(); return }
         if (el.id === 'eng-default-google') { state.settings.engineConfig.defaultGoogle = el.value; markSettingsDirty({ immediate: true }); return }
       }
     }

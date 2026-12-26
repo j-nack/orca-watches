@@ -107,9 +107,9 @@ Texts are off unless you set up **Text messages** in **Alerts** and also choose 
 
 - **No telemetry and no server of ours.** Watches talks only to the sources and notice services you set up, the AI model you choose, and Orca. To list models running on this Mac, it asks `127.0.0.1` (ports 11434, 1234, 8080 and any local port set up in Pi).
 - **Where your watch data goes.** Records, cards, logs and the settings backup stay in `~/.watch` (or the older `~/.claude/watch`). Two features send text to an AI model. **Summaries** send the watch's label, what it waits for, the email subject, what changed, part of the write-up, and your Mac account name so it can say "you". Email addresses, phone numbers and links are removed first. **Write-ups** send the watch card and the change. Until you choose, both use Claude if it is installed, or the first other agent found. In **Models** you can pick another, use a model that runs on your Mac so nothing leaves it, or turn either off.
-- **The model that writes can't act.** What it reads came from outside, so it is kept from changing or sending anything, each time by the agent's own documented option:
-  - **Claude** gets a fixed list of reading tools, and **Codex** its read-only sandbox. For write-ups these two may also read files in the watch's folder.
-  - **Antigravity, OpenCode, Grok and Pi** get only the text, with their tools blocked. **Gemini** runs in its read-only plan mode without connectors. They start in an empty folder.
+- **The model that writes is locked down.** What it reads came from outside, so its tools are blocked by the agent's own documented options, for that one run and whatever your own settings allow:
+  - **Claude** has a fixed list of reading tools. **Codex** runs in its read-only sandbox without your settings, connectors or plugins. For write-ups these two may also read files in the watch's folder.
+  - **Antigravity, Gemini, OpenCode, Grok and Pi** get only the text, in an empty folder, with every tool blocked. Grok's lock follows its documentation and has not been tested by us yet.
   - **A model on your Mac** only sends text back.
   - **Your own command** runs as you wrote it. Watches can't limit it.
 - **Keys stay in macOS Keychain**, under `orca-watches` (and the older `vaulta-watch` where it exists), or come from environment variables of the same name. No other Keychain item or key file is read. Keys are never written to settings, logs or watch records, and never given to an agent.
@@ -151,6 +151,7 @@ rm ~/Library/LaunchAgents/com.j-nack.orca-watches.plist
 
 - **Update the background watcher.** Click **Update watcher** in the panel. This moves it to its new name, removes the old job (`com.orca.watches` or `com.vaulta.watch`), and replaces local changes to its code.
 - **Save some keys again.** Keys now come only from Watches' own Keychain items or environment variables. A key kept in `~/.claude/secrets.env`, or a Slack token in the Keychain item `slack` / `alert-bot`, is no longer read.
+- **Write-ups can be off.** If you chose **Off** for write-ups long ago, Watches now honors it: you get the notice without a note. Change it in **Models**.
 - **Terminal sessions no longer reopen by themselves.** You get the write-up and the notice, and **Open session** brings the session back. Chats are still woken.
 
 ## More

@@ -269,9 +269,10 @@ def google_logins(service=None):
 def default_google(service=None):
     """The Google login a watch uses when none is named: the configured default, else the only one there is."""
     acct = local_config().get("default_google", "")
-    if acct:
-        return acct
     logins = google_logins(service)
+    # A default whose sign-in is gone must not stand in the way of the only one left. (An inbox needs no Google sign-in.)
+    if acct and (service == "gmail" or len(logins) != 1 or acct.lower() in google_logins()):
+        return acct
     if len(logins) == 1:
         return next(iter(logins))
     if not logins:

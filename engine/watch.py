@@ -82,7 +82,8 @@ STABLE_DIR = os.path.join(HOME, "bin")
 STABLE_SCRIPT = os.path.join(STABLE_DIR, "watch.py")
 # Everything the always-on job reads from its own folder: the scripts and pickup_tools.json.
 # watch.py goes last, so a sweep starting mid-upgrade never imports a new watch.py beside an old sources.py.
-STABLE_FILES = ("sources.py", "mailboxes.py", "mcp_source.py", "setup_keys.py", "pickup_tools.json", "imessage.applescript", "watch.py")
+STABLE_FILES = ("sources.py", "mailboxes.py", "mcp_source.py", "setup_keys.py", "pickup_tools.json", "imessage.applescript",
+                "gemini-no-tools.toml", "watch.py")
 INSTRUCTIONS = "INSTRUCTIONS.md"  # what an agent reads to use Watches; kept beside the engine so it is always found
 SLACK_NAME, SLACK_ICON = "Watch", ":eyes:"
 ALERTS_CHANNEL = ""   # set alerts_channel in config.json (never hardcoded for public installs)
@@ -97,6 +98,7 @@ PICKUP_ROOM = os.path.join(HOME, "pickup-room")   # neutral start folder for the
 PICKUP_TOOLS_FILE = os.path.join(HERE, "pickup_tools.json")   # read-only connector tools a pickup may use
 WRITE_WORDS = S.WRITE_WORDS       # a tool whose name has any of these is never allowed, whatever the list says
 NO_TOOLS_MARK = "NO_TOOLS_LOADED"
+PICKUP_OFF = "write-ups are turned off in Settings → Models"
 PICKUP_TEXT_LINE = "This write-up uses only the watch card and the change."
 PICKUP_FALLBACK_LINE = "Could not read your tools this time; this write-up uses only the change itself."
 PICKUP_NOT_SET_UP_LINE = ("This write-up uses only the change itself; reading your tools from a closed session "
@@ -1649,6 +1651,10 @@ def nudge_prompt(w, connectors=False, tools=True):
 
 def pickup_prompt(w, connectors=False, tools=True):
     """What the write-up is made from. tools=False is for a model that gets this text and nothing else."""
+    return _pickup_prompt(w, connectors, tools).replace("\0", "")      # a command cannot be given a zero byte
+
+
+def _pickup_prompt(w, connectors, tools):
     if w.get("status") == "open" and w.get("nudge_pending"):
         return nudge_prompt(w, connectors, tools)
     changes = w.get("pending", {}).get("changes") or w.get("changes") or []
@@ -1750,16 +1756,18 @@ def _pickup_codex(w, model_id, timeout=PICKUP_TIMEOUT):
     if not exe:
         return False, "the codex command was not found on this computer"
     env = _pickup_env(exe)
-    cmd = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", *(["-m", model_id] if model_id else []), "-"]
+    # The person's own settings would bring their connectors along, and the sandbox does not hold those.
+    cmd = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules",
+           "--disable", "apps", "--disable", "plugins", *(["-m", model_id] if model_id else []), "-"]
     try:
-        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
+        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace",
                            timeout=timeout, input=prompt)
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         return False, f"pickup (codex) failed to start or timed out: {e!r}"
     out = (r.stdout or "").strip()
     if r.returncode != 0 or not out:
         return False, f"pickup (codex) ended with an error (exit {r.returncode}): {(r.stderr or out)[:300]}"
-    return True, PICKUP_FALLBACK_LINE + "\n\n" + out
+    return True, PICKUP_TEXT_LINE + "\n\n" + out
 
 
 # Every agent but Claude and Codex gets the card and the change as text and writes text back. The text comes from
@@ -1768,31 +1776,52 @@ def _pickup_codex(w, model_id, timeout=PICKUP_TIMEOUT):
 TEXT_AGENTS = {"antigravity": "agy", "gemini": "gemini", "opencode": "opencode", "grok": "grok", "pi": "pi"}
 AGY_BLOCKED = json.dumps({"permissions": {"deny": [f"{kind}(*)" for kind in (
     "command", "write_file", "read_file", "read_url", "execute_url", "download_url", "mcp")]}})
-# "permissions" is OpenCode 2's name for it, "permission" is OpenCode 1's.
-OPENCODE_BLOCKED = json.dumps({"permissions": [{"action": "*", "resource": "*", "effect": "deny"}], "permission": {"*": "deny"}})
+GEMINI_BLOCKED = os.path.join(HERE, "gemini-no-tools.toml")
+OPENCODE_AGENT = "watches-writer"
+
+
+def opencode_blocked(major):
+    """An agent of our own with nothing allowed: the person's settings for their agents would win over a general rule.
+    OpenCode 1 and 2 name these settings differently, and 1 refuses to start with 2's names."""
+    if major == 1:
+        none = {"permission": {"*": "deny"}}
+        return json.dumps(dict(none, agent={OPENCODE_AGENT: dict(none, mode="primary")}))
+    none = {"permissions": [{"action": "*", "resource": "*", "effect": "deny"}]}
+    return json.dumps(dict(none, agents={OPENCODE_AGENT: dict(none, mode="primary")}))
+
+
 GROK_BLOCKED = [x for tool in ("Bash", "Edit", "Read", "Grep", "MCPTool", "WebFetch", "WebSearch") for x in ("--deny", tool)]
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _says(exe, *args):
+    """What a command prints about itself, or ''."""
+    try:
+        r = subprocess.run([exe, *args], env=_pickup_env(exe), capture_output=True, text=True, errors="replace", timeout=30,
+                           stdin=subprocess.DEVNULL)
+        return (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def _text_agent_cmd(agent, exe, model, prompt):
     """(command, extra environment) for one run that can only write text."""
     if agent == "antigravity":
         return [exe, "-p", prompt, *(["--model", model] if model else []), "--sandbox", "--settings", AGY_BLOCKED], {}
-    if agent == "gemini":         # plan is its read-only mode; no extension or connector is called "none"
-        return ([exe, "-p", prompt, *(["-m", model] if model else []), "--approval-mode", "plan", "--allowed-mcp-server-names", "none",
-                 "-e", "none"], {"GEMINI_CLI_TRUST_WORKSPACE": "true"})
+    if agent == "gemini":         # plan mode is not enough: with nobody there, Gemini may leave it and approve everything
+        return ([exe, "-p", prompt, *(["-m", model] if model else []), "--approval-mode", "plan", "--policy", GEMINI_BLOCKED,
+                 "--allowed-mcp-server-names", "none", "-e", "none"], {"GEMINI_CLI_TRUST_WORKSPACE": "true"})
     if agent == "opencode":
-        try:                      # OpenCode 2 shares one server between runs; ours needs its own to be blocked
-            told = subprocess.run([exe, "run", "--help"], env=_pickup_env(exe), capture_output=True, text=True, timeout=30,
-                                  stdin=subprocess.DEVNULL)
-            alone = ["--standalone"] if "--standalone" in (told.stdout or "") + (told.stderr or "") else []
-        except (OSError, subprocess.SubprocessError):
-            alone = []
-        return [exe, "run", *alone, *(["-m", model] if model else []), prompt], {"OPENCODE_CONFIG_CONTENT": OPENCODE_BLOCKED}
+        v = re.search(r"(\d+)\.\d+", _says(exe, "--version"))
+        major = int(v.group(1)) if v else 2
+        # OpenCode 2 shares one server between runs; ours needs its own to be blocked.
+        return ([exe, "run", *(["--standalone"] if major > 1 else []), "--agent", OPENCODE_AGENT, *(["-m", model] if model else []), prompt],
+                {"OPENCODE_CONFIG_CONTENT": opencode_blocked(major)})
     if agent == "grok":
         return [exe, "-p", prompt, *(["-m", model] if model else []), "--permission-mode", "dontAsk", *GROK_BLOCKED,
                 "--disable-web-search", "--no-subagents", "--sandbox", "read-only"], {}
-    return [exe, "-p", "--no-session", "--no-tools", "--no-mcp", "--no-extensions", "--no-skills", "--no-context-files",
+    no_mcp = ["--no-mcp"] if "--no-mcp" in _says(exe, "--help") else []      # an older Pi has no connectors to turn off
+    return [exe, "-p", "--no-session", "--no-tools", *no_mcp, "--no-extensions", "--no-skills", "--no-context-files",
             *(["--model", model] if model else []), prompt], {}
 
 
@@ -1800,10 +1829,11 @@ def _text_run(name, cmd, env, stdin=""):
     """Run one text-in, text-out command from the empty pickup room."""
     try:
         os.makedirs(PICKUP_ROOM, exist_ok=True)
-        r = subprocess.run(cmd, cwd=PICKUP_ROOM, env=env, capture_output=True, text=True, timeout=PICKUP_TEXT_TIMEOUT, input=stdin)
+        r = subprocess.run(cmd, cwd=PICKUP_ROOM, env=env, capture_output=True, text=True, errors="replace",
+                           timeout=PICKUP_TEXT_TIMEOUT, input=stdin)
     except subprocess.TimeoutExpired:
         return False, f"{name} did not answer within {PICKUP_TEXT_TIMEOUT // 60} minutes"
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         return False, f"{name} failed to start: {e!r}"
     out = ANSI.sub("", r.stdout or "").strip()
     if r.returncode != 0 or not out:
@@ -1894,11 +1924,15 @@ def _run_pickup_spec(w, spec):
             w["model"] = prev_model
 
 
+# The order "Automatic" looks in, the same as in src/worker.ts. Gemini is last: only running it shows whether it is signed in.
+AUTOMATIC = (("codex", "codex"), ("antigravity", "agy"), ("opencode", "opencode"), ("grok", "grok"), ("pi", "pi"), ("gemini", "gemini"))
+
+
 def _agent_here():
     """What writes when nothing was chosen: Claude when it is here, else the first agent found, with its own usual model."""
     if claude_bin():
         return "claude:sonnet"
-    return next((f"{agent}:" for agent, name in (("codex", "codex"), *TEXT_AGENTS.items()) if _find_cli(name)), "")
+    return next((f"{agent}:" for agent, name in AUTOMATIC if _find_cli(name)), "")
 
 
 def _own_command(key):
@@ -1911,13 +1945,14 @@ def run_pickup(w):
     w.pop("pickup_cost", None)
     chosen, backup = w.get("model") or config().get("pickup_model"), config().get("pickup_backup_model")
     if chosen in ("off", "none"):
-        return False, "write-ups are turned off in Settings → Models"
+        return False, PICKUP_OFF
 
     def write(spec, command):
         return _pickup_custom(w, command) if spec == "custom" else _run_pickup_spec(w, spec)
 
     command, second = _own_command("pickup_command"), _own_command("pickup_backup_command")
-    if not chosen or (chosen == "custom" and not command):
+    # An older version saved a bare "sonnet" for everyone, chosen or not. The menu saves "claude:<model>".
+    if not chosen or (chosen == "custom" and not command) or (chosen in ("sonnet", "haiku") and not claude_bin()):
         chosen = _agent_here()
     ok, text = write(chosen, command) if chosen else (False, "no agent was found on this computer; choose a model in Settings → Models")
     if ok or backup in (None, "", "none", "off") or (backup == "custom" and not second) or (backup == chosen != "custom"):
@@ -1956,9 +1991,9 @@ def _pickup_once(w, exe, connectors, timeout=PICKUP_TIMEOUT):
     env["WATCH_PICKUP"] = "1"          # the plugin's own SessionStart hook stays quiet inside a pickup
     try:
         r = subprocess.run(cmd, cwd=cwd,
-                           env=env, capture_output=True, text=True, timeout=timeout,
+                           env=env, capture_output=True, text=True, errors="replace", timeout=timeout,
                            stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         return False, f"the pickup run failed to start or timed out: {e!r}"
     try:
         out = json.loads(r.stdout or "{}")
@@ -2036,7 +2071,7 @@ def write_pickup(w, body, ok, heading=""):
             f.write(f"\n{warn}\n")
         f.write("\n## What changed (raw)\n\n")
         f.write("\n".join(f"- {c}" for c in changes) + "\n\n")
-        f.write(heading or ("## Pickup write-up (read-only)\n\n" if ok else "## Pickup run did not finish\n\n"))
+        f.write(heading or ("## Pickup write-up (read-only)\n\n" if ok else "## No write-up\n\n" if body == PICKUP_OFF else "## Pickup run did not finish\n\n"))
         f.write(body + "\n")
     return path
 

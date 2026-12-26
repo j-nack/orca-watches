@@ -73,6 +73,12 @@ class SignIns(Base):
         self.cfg["default_google"] = "old@x.com"
         self.assertEqual(S.default_google("chat"), "old@x.com")
 
+    def test_a_default_whose_sign_in_is_gone_gives_way_to_the_only_one_left(self):
+        self.save(self.plugin, "work@x.com", PLUGIN_SCOPES)
+        self.cfg["default_google"] = "gone@x.com"
+        self.assertEqual(S.default_google("drive"), "work@x.com")
+        self.assertEqual(S.default_google("gmail"), "gone@x.com")     # may be an inbox read another way
+
     def test_chat_needs_to_know_who_you_are(self):
         self.save(self.plugin, "work@x.com", [A + "chat.messages.readonly", A + "chat.spaces.readonly"])
         self.assertEqual(S.google_logins("chat"), {})       # own messages could not be told apart
